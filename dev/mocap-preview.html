@@ -1,0 +1,42 @@
+<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#1d2026}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.min.js"}}</script></head><body>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '../vendor/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from '../vendor/addons/libs/meshopt_decoder.module.js';
+const q = new URLSearchParams(location.search);
+const W = +(q.get('w') || 360), H = +(q.get('h') || 480);
+const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+r.setSize(W, H); r.outputColorSpace = THREE.SRGBColorSpace; document.body.appendChild(r.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x1d2026);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x554433, 1.6));
+const dl = new THREE.DirectionalLight(0xffffff, 2.2); dl.position.set(2, 4, 3); scene.add(dl);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshStandardMaterial({ color: 0x8a6a45 }));
+floor.rotation.x = -Math.PI / 2; scene.add(floor);
+const grid = new THREE.GridHelper(8, 16, 0x333333, 0x553f2a); grid.position.y = 0.002; scene.add(grid);
+const cam = new THREE.PerspectiveCamera(32, W / H, 0.1, 50);
+const L = new GLTFLoader(); L.setMeshoptDecoder(MeshoptDecoder);
+const load = (u) => new Promise((res, rej) => L.load(u, res, undefined, rej));
+const [hg, mg] = await Promise.all([load('../assets/hooper.glb'), load(q.get('anim') || '../assets/hooper_mocap.glb')]);
+const model = hg.scene; scene.add(model); window.model = model;
+// show only one hair/kit variant: hide meshes whose names hint at alternates (keep first of each group)
+const seen = {};
+model.traverse(o => { if (o.isMesh || o.isSkinnedMesh) { o.frustumCulled = false; const n = o.name.replace(/[_.]\d+$/, ''); if (/Hair/i.test(n)) { if (seen.hair) o.visible = false; seen.hair = 1; } } });
+const mixer = new THREE.AnimationMixer(model);
+const clips = {}; for (const c of [...mg.animations, ...hg.animations]) if (!clips[c.name]) clips[c.name] = c;
+window.clipNames = Object.keys(clips);
+window.setPose = (name, t, view) => {
+  mixer.stopAllAction();
+  const a = mixer.clipAction(clips[name]); a.reset(); a.play(); a.paused = false;
+  mixer.setTime(t);
+  model.updateMatrixWorld(true);
+  const hip = model.getObjectByName('mixamorigHips'); const hp = new THREE.Vector3(); hip.getWorldPosition(hp);
+  const d = 4.0;
+  const ang = { front: 0, side: Math.PI / 2, back: Math.PI, q3: Math.PI / 4 }[view || 'front'];
+  cam.position.set(hp.x + Math.sin(ang) * d, 1.15, hp.z + Math.cos(ang) * d);
+  cam.lookAt(hp.x, 0.98, hp.z);
+  r.render(scene, cam);
+  return true;
+};
+window.ready = true;
+</script></body></html>

@@ -1,0 +1,117 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<title>rig preview</title>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+<style>
+  html,body{margin:0;background:#111;color:#eee;font:14px sans-serif}
+  #c{display:block;width:800px;height:1200px;background:#111}
+  #status{position:fixed;left:8px;top:8px;z-index:2}
+</style>
+</head>
+<body>
+<div id="status">loading…</div>
+<canvas id="c" width="800" height="1200"></canvas>
+<script type="module">
+import * as THREE from './vendor/three.module.min.js';
+import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from './vendor/addons/libs/meshopt_decoder.module.js';
+
+const status = document.getElementById('status');
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(800, 1200, false);
+renderer.setClearColor(0x111111, 1);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x111111);
+const camera = new THREE.PerspectiveCamera(35, 800/1200, 0.05, 20);
+const light = new THREE.DirectionalLight(0xffffff, 2.2);
+light.position.set(1.2, 2.5, 3);
+scene.add(light);
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+scene.add(new THREE.HemisphereLight(0xb0c4de, 0x334433, 0.5));
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(2, 48),
+  new THREE.MeshStandardMaterial({ color: 0x222226, roughness: 1 })
+);
+ground.rotation.x = -Math.PI/2;
+scene.add(ground);
+
+const clock = new THREE.Clock();
+let mixer = null;
+let model = null;
+const clips = {};
+
+function showHairAndEyes(root) {
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const n = o.name || '';
+    if (n.startsWith('RR_Hair_')) {
+      o.visible = (n === 'RR_Hair_crop');
+    }
+  });
+}
+
+function frameCamera() {
+  model.updateMatrixWorld(true);
+  camera.position.set(0, 1.05, 4.6);
+  camera.lookAt(0, 0.95, 0);
+}
+
+function loadGLB(url) {
+  return new Promise((resolve, reject) => {
+    const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    loader.load(url, resolve, undefined, reject);
+  });
+}
+
+const gltf = await loadGLB('./assets/hooper_preview.glb');
+model = gltf.scene;
+scene.add(model);
+showHairAndEyes(model);
+for (const c of gltf.animations) clips[c.name] = c;
+try {
+  const mocap = await loadGLB('./assets/hooper_mocap.glb');
+  for (const c of mocap.animations) clips[c.name] = c;
+} catch (e) {
+  console.warn('mocap load failed', e);
+}
+
+mixer = new THREE.AnimationMixer(model);
+frameCamera();
+
+window.__clips = Object.keys(clips);
+window.__ready = true;
+status.textContent = 'ready clips=' + window.__clips.join(',');
+
+window.__play = function(name, t) {
+  mixer.stopAllAction();
+  const clip = clips[name];
+  if (!clip) return { ok: false, names: Object.keys(clips) };
+  const action = mixer.clipAction(clip);
+  action.reset();
+  action.play();
+  mixer.setTime(t || 0);
+  renderer.render(scene, camera);
+  return { ok: true, duration: clip.duration, time: mixer.time };
+};
+
+window.__shot = function() {
+  renderer.render(scene, camera);
+  return canvas.toDataURL('image/jpeg', 0.92);
+};
+
+function tick() {
+  requestAnimationFrame(tick);
+  const dt = clock.getDelta();
+  if (mixer) mixer.update(dt);
+  renderer.render(scene, camera);
+}
+tick();
+</script>
+</body>
+</html>

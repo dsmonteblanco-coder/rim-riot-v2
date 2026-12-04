@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Rim Riot v2">
+<meta name="theme-color" content="#000000">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
+<script>
+/* Remove the edge-injected Netlify HUD/badge before or as it mounts. */
+(function () {
+  const hit = (n) => n && n.nodeType === 1 && (
+    n.id === 'nl-badge-frame' || n.id === 'nl-hud-frame' ||
+    (n.tagName === 'SCRIPT' && (n.getAttribute('data-nf-variant') || (n.src && n.src.indexOf('/.netlify/scripts/hud') !== -1)))
+  );
+  const scrub = (root) => {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('#nl-badge-frame,#nl-hud-frame,script[data-nf-variant],script[src*="/.netlify/scripts/hud"]').forEach((el) => el.remove());
+  };
+  const zap = (n) => { if (hit(n)) { n.remove(); return true; } if (n && n.querySelector) scrub(n); return false; };
+  const mo = new MutationObserver((muts) => {
+    for (const m of muts) for (const n of m.addedNodes) zap(n);
+  });
+  mo.observe(document.documentElement, { childList: true, subtree: true });
+  scrub(document);
+})();
+</script>
+<title>Rim Riot v2</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud" class="hidden">
+  <div id="scorebug">
+    <div class="tm" id="sb0"><span class="sw" id="sw0"></span><span class="tn" id="tn0">HOME</span><span class="sc" id="sc0">0</span><span class="bonus" id="bn0">BONUS</span></div>
+    <div id="clockwrap"><div id="period">Q1</div><div id="clock">3:00</div><div id="shotclock">24</div></div>
+    <div class="tm" id="sb1"><span class="bonus" id="bn1">BONUS</span><span class="sc" id="sc1">0</span><span class="tn" id="tn1">AWAY</span><span class="sw" id="sw1"></span></div>
+    <div id="target">4 × 3:00</div>
+  </div>
+  <div id="me"><span id="mename">—</span><div id="turbobar" title="Stamina"><div id="staminafill"></div><div id="turbofill"></div></div></div>
+  <div id="meter" class="hidden"><div id="meterfill"></div><div id="meterzone"></div><div id="metertick"></div><div id="meterlbl"></div></div>
+  <div id="makeflash"></div>
+  <div id="callout"></div>
+  <div id="pbp"></div>
+  <div id="firebadge" class="hidden">ON FIRE</div>
+  <div id="replaybug" class="hidden">REPLAY<span>TAP TO SKIP</span></div>
+  <div id="pausebtn">II</div>
+  <div id="flbtn">PLAY: AUTO</div>
+</div>
+
+<div id="touch" class="hidden">
+  <div id="leftzone"></div>
+  <div id="stickbase" class="idle"><div id="stickknob"></div></div>
+  <div id="swipezone" class="ctl" data-id="swipe"><span>SWIPE</span></div>
+  <div class="btn ctl" id="b-shoot" data-id="shoot"><span>SHOOT</span></div>
+  <div class="btn ctl" id="b-pass" data-id="pass"><span>PASS</span></div>
+  <div class="btn ctl" id="b-turbo" data-id="turbo"><span>SPRINT</span></div>
+  <div class="btn ctl" id="b-move" data-id="move"><span>CROSS</span></div>
+  <div class="btn ctl" id="b-trick" data-id="trick"><span>TRICK</span></div>
+</div>
+<div id="shotfb" class="hidden"><div id="sfarc"></div><div id="sftiming"></div><div id="sfcover"></div><div id="sfchance"></div></div>
+<div id="playpop" class="hidden"></div>
+<div id="padhint" class="hidden"></div>
+<div id="icons"></div>
+
+<div id="halftime" class="hidden">
+  <div class="ht-title">HALFTIME</div>
+  <div id="htscore" class="ht-score">—</div>
+</div>
+
+<div id="menu" class="overlay">
+  <h1>RIM<span>RIOT</span> <small class="v2tag">v2</small></h1>
+  <p class="sub" id="matchup">PORTLAND vs LOS ANGELES</p>
+  <p class="sub2">5-on-5 full court &middot; 4 quarters &times; 3:00</p>
+  <button id="play" disabled>LOADING…</button>
+  <div class="row"><button id="rosterbtn" class="secondary">ROSTER EDITOR</button><button id="controlsbtn" class="secondary">CONTROLS</button><button id="layoutbtn" class="secondary">TOUCH LAYOUT</button></div>
+  <div id="settings">
+    <label>GRAPHICS <select id="opt-quality"><option value="high">HIGH</option><option value="medium">MEDIUM</option><option value="low">LOW</option></select></label>
+    <label>AUTO-SWITCH ON D <select id="opt-autoswitch"><option value="1">ON</option><option value="0">OFF</option></select></label>
+    <label>SOUND <select id="opt-sound"><option value="1">ON</option><option value="0">OFF</option></select></label>
+    <label>CAMERA <select id="opt-camera"><option value="broadcast">BROADCAST</option><option value="close">CLOSE</option><option value="behind">BEHIND</option></select></label>
+    <label>PORTLAND <select id="opt-kit0"><option value="home">HOME (WHITE)</option><option value="away">AWAY (BLACK)</option></select></label>
+    <label>LOS ANGELES <select id="opt-kit1"><option value="home">HOME (GOLD)</option><option value="away">AWAY (PURPLE)</option></select></label>
+  </div>
+  <div class="help touchhelp">Left thumb: move. Flick left/right for a crossover, diagonally back for between the legs, straight back for a step-back, toward the hoop to hesitate. Hold the stick then let go while moving for a change of pace. Double-tap for behind the back. A circular swipe spins.<br>Hold SHOOT, release in the (forgiving) green window. Near the rim, SHOOT picks a layup (finger roll, glass, reverse, euro step) or a floater or dunk from your speed and angle.<br>SPRINT drains stamina. After a catch or a stop, the joystick pivots around a locked foot — walking that foot is a travel. CROSS and SWIPE still work.<br>Defense: BLOCK, STEAL and SPRINT &middot; box-outs happen automatically on a shot &middot; automatic body-up on drives &middot; tap a teammate to switch</div>
+  <div class="help keyhelp">WASD/arrows move &middot; J shoot/block (hold) &middot; K pass/steal &middot; Shift turbo<br>L trick (with the ball) &middot; Q / E crossover &middot; R step-back &middot; F hesitation &middot; Space switch player &middot; Esc pause</div>
+  <p class="credits">Players: MakeHuman/MPFB (CC0) + Mixamo + CMU mocap (mocap.cs.cmu.edu, NSF EIA-0196217) &middot; Floor: ambientCG (CC0) &middot; Engine: three.js (MIT) &middot; see CREDITS.md</p>
+  <p class="tip" id="padstatus"></p>
+  <p class="tip" id="a2hs">Add to Home Screen: iPhone Chrome or Safari — tap Share (square with arrow) → Add to Home Screen. Android Chrome — menu ⋮ → Add to Home Screen or Install app.</p>
+</div>
+
+<div id="pause" class="overlay hidden">
+  <h1>PAUSED</h1>
+  <div id="pausesettings">
+    <label>GRAPHICS <select id="opt-quality-pause"><option value="high">HIGH</option><option value="medium">MEDIUM</option><option value="low">LOW</option></select></label>
+    <label>CAMERA <select id="opt-camera-pause"><option value="broadcast">BROADCAST</option><option value="close">CLOSE</option><option value="behind">BEHIND</option></select></label>
+  </div>
+  <button id="resume">RESUME</button>
+  <button id="quit" class="secondary">QUIT TO MENU</button>
+</div>
+
+<div id="over" class="overlay hidden">
+  <h1 id="overtitle">FINAL</h1>
+  <p class="sub" id="overscore"></p>
+  <table id="board"></table>
+  <div class="row"><button id="again">PLAY AGAIN</button><button id="tomenu" class="secondary">MENU</button></div>
+</div>
+
+<div id="roster" class="overlay hidden">
+  <div id="rhead">
+    <h2>ROSTER EDITOR</h2>
+    <div id="rtabs"><button data-t="0" class="tab on">HOME</button><button data-t="1" class="tab">AWAY</button></div>
+    <div id="ractions"><button id="rreset" class="secondary small">RESET DEFAULTS</button><button id="rsave" class="small">SAVE &amp; CLOSE</button></div>
+  </div>
+  <div id="rbody"></div>
+</div>
+
+<div id="controls" class="overlay hidden">
+  <h2>CONTROLS</h2>
+  <div id="ctltable"></div>
+  <button id="ctlclose" class="small">CLOSE</button>
+</div>
+
+<div id="layout" class="hidden">
+  <div id="layoutbar">Drag buttons to move them &middot; SIZE <input type="range" id="lscale" min="0.7" max="1.4" step="0.05" value="1"> <button id="lreset" class="secondary small">RESET</button> <button id="lsave" class="small">SAVE</button></div>
+</div>
+
+<div id="rotate" role="dialog" aria-label="Rotate your phone">
+  <div class="rotphone" aria-hidden="true">
+    <div class="rotphone-body"></div>
+  </div>
+  <p class="rottitle">Rotate your phone</p>
+  <p class="rotmsg">Rim Riot v2 is played in landscape</p>
+  <button type="button" id="playanyway">PLAY ANYWAY</button>
+</div>
+
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
+}
+</script>
+<script type="module" src="game.js"></script>
+</body>
+</html>
