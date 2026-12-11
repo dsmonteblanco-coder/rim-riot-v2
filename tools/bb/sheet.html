@@ -1,0 +1,43 @@
+<!doctype html><html><body style="margin:0;background:#1b1d22">
+<script type="importmap">{"imports":{"three":"./game/vendor/three.module.min.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from './game/vendor/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from './game/vendor/addons/libs/meshopt_decoder.module.js';
+const src = await (await fetch('./game/game.js')).text();
+const { applyBb, BB } = new Function('THREE', src.slice(src.indexOf('const ARMLIM'), src.indexOf('// Dribble clip time for a ball phase')) + '\nreturn { applyBb, BB };')(THREE);
+const L = () => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+const load = u => new Promise((r, j) => L().load(u, r, undefined, j));
+const [g, bb] = await Promise.all([load('./game/assets/hooper.glb'), load('./out/hooper_bb.glb')]);
+const clips = {}; for (const c of g.animations) clips[c.name] = c;
+applyBb(g.scene, bb, clips);
+const P = new URLSearchParams(location.search), W = 1800, rows = JSON.parse(P.get('rows')), TW = +P.get('tw') || 200, TH = +P.get('th') || 300;
+const ren = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); ren.setSize(W, TH * rows.length); document.body.appendChild(ren.domElement);
+ren.setScissorTest(true);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x1b1d22);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6)); const dl = new THREE.DirectionalLight(0xffffff, 1.6); dl.position.set(2, 4, 3); scene.add(dl);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new THREE.MeshStandardMaterial({ color: 0x8a6a45 })); floor.rotation.x = -Math.PI / 2; scene.add(floor);
+const grid = new THREE.GridHelper(4, 16, 0x332211, 0x332211); grid.position.y = 0.001; scene.add(grid);
+const mat = new THREE.MeshStandardMaterial({ color: 0xc8a27a, roughness: 0.6 });
+g.scene.traverse(o => { if (o.isMesh) { o.material = mat; o.frustumCulled = false; if (!/Body|Shorts|Jersey|Shoes|Socks/.test(o.name)) o.visible = false; } });
+scene.add(g.scene);
+const ball = new THREE.Mesh(new THREE.SphereGeometry(0.12, 24, 16), new THREE.MeshStandardMaterial({ color: 0xd2601a })); scene.add(ball);
+const mixer = new THREE.AnimationMixer(g.scene), hand = { R: g.scene.getObjectByName('mixamorigRightHand'), L: g.scene.getObjectByName('mixamorigLeftHand') };
+const cam = new THREE.PerspectiveCamera(30, TW / TH, 0.1, 50);
+const ctx2 = []; let y0 = 0;
+for (const row of rows) {
+  const [name, times, view, ballSide] = row; const c = clips[name]; const act = mixer.clipAction(c); act.reset().play(); act.setEffectiveWeight(1);
+  times.forEach((t, i) => {
+    act.time = Math.min(c.duration - 1e-4, t); mixer.update(0); g.scene.updateMatrixWorld(true);
+    if (ballSide) { const h = hand[ballSide].getWorldPosition(new THREE.Vector3()); ball.visible = true; ball.position.set(h.x, h.y - 0.13, h.z + 0.04); } else ball.visible = false;
+    const a = view === 'side' ? [3.6, 1.15, 0.6] : view === 'front' ? [0.4, 1.2, 4.2] : [2.6, 1.3, 3.0];
+    cam.position.set(...a); cam.lookAt(0, 0.95, 0.15); cam.updateProjectionMatrix();
+    const x = i * TW, y = TH * rows.length - y0 - TH; ren.setViewport(x, y, TW, TH); ren.setScissor(x, y, TW, TH); ren.render(scene, cam);
+    ctx2.push({ x, y: y0, label: `${name} ${t.toFixed(3)}` });
+  });
+  act.stop(); y0 += TH;
+}
+const out = document.createElement('canvas'); out.width = W; out.height = TH * rows.length; const c2 = out.getContext('2d'); c2.drawImage(ren.domElement, 0, 0);
+c2.font = '13px sans-serif'; c2.fillStyle = '#fff'; for (const l of ctx2) c2.fillText(l.label, l.x + 6, l.y + 16);
+window.__png = out.toDataURL('image/png'); window.__done = true; window.__bb = BB.info;
+</script></body></html>

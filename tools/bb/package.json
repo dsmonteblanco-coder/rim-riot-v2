@@ -1,0 +1,13 @@
+{
+  "name": "rim-riot-bb-tools",
+  "private": true,
+  "type": "module",
+  "description": "Builds assets/hooper_bb.glb from the CMU takes with headless Blender, then checks it through the game's own applyBb()",
+  "dependencies": {
+    "three": "0.160.0",
+    "@gltf-transform/core": "^4.0.0",
+    "@gltf-transform/extensions": "^4.0.0",
+    "@gltf-transform/functions": "^4.0.0",
+    "@gltf-transform/cli": "^4.0.0"
+  }
+}

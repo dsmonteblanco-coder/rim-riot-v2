@@ -1,0 +1,167 @@
+{
+ "kL": 1.087924967776899,
+ "hip0": [
+  0.00428873160853982,
+  1.193650722503662,
+  0.029505403712391853
+ ],
+ "clips": {
+  "bb_drib": {
+   "hand_low_y": 1.084,
+   "hand_top_y": 1.244,
+   "shoulder": [
+    -0.221,
+    1.636,
+    0.09
+   ],
+   "chest_final_mean_deg": 13.09,
+   "arm_ik_err_m": 0.0,
+   "chest_final_check_deg": 14.67,
+   "frames": 109,
+   "dur": 1.8
+  },
+  "bb_xo": {
+   "arm_ik_err_m": 0.0,
+   "frames": 85,
+   "dur": 1.4
+  },
+  "bb_jump": {
+   "floor_offset_m": 0.0423,
+   "feet": {
+    "Left": {
+     "contacts": [
+      {
+       "t0": 0.0,
+       "t1": 0.467,
+       "drift_mps": 0.0
+      },
+      {
+       "t0": 0.933,
+       "t1": 1.417,
+       "drift_mps": 0.0
+      }
+     ],
+     "ik_reach_err_m": 0.0118,
+     "slide_before_p95_mps": 1.249
+    },
+    "Right": {
+     "contacts": [
+      {
+       "t0": 0.0,
+       "t1": 0.067,
+       "drift_mps": 0.0
+      },
+      {
+       "t0": 0.383,
+       "t1": 0.483,
+       "drift_mps": 0.0
+      },
+      {
+       "t0": 0.95,
+       "t1": 1.5,
+       "drift_mps": 0.0
+      }
+     ],
+     "ik_reach_err_m": 0.0274,
+     "slide_before_p95_mps": 2.008
+    }
+   },
+   "frames": 91,
+   "dur": 1.5
+  },
+  "bb_lay": {
+   "floor_offset_m": 0.0435,
+   "feet": {
+    "Left": {
+     "contacts": [
+      {
+       "t0": 0.45,
+       "t1": 0.85,
+       "drift_mps": 1.186
+      },
+      {
+       "t0": 1.367,
+       "t1": 1.533,
+       "drift_mps": 0.0
+      }
+     ],
+     "ik_reach_err_m": 0.0,
+     "slide_before_p95_mps": 3.035
+    },
+    "Right": {
+     "contacts": [
+      {
+       "t0": 0.0,
+       "t1": 0.317,
+       "drift_mps": 1.93
+      },
+      {
+       "t0": 1.383,
+       "t1": 1.833,
+       "drift_mps": 0.0
+      }
+     ],
+     "ik_reach_err_m": 0.0,
+     "slide_before_p95_mps": 2.309
+    }
+   },
+   "frames": 111,
+   "dur": 1.8333
+  },
+  "bb_dunk": {
+   "floor_offset_m": 0.007,
+   "feet": {
+    "Left": {
+     "contacts": [
+      {
+       "t0": 0.0,
+       "t1": 0.433,
+       "drift_mps": 0.0
+      },
+      {
+       "t0": 1.183,
+       "t1": 1.65,
+       "drift_mps": 0.0
+      }
+     ],
+     "ik_reach_err_m": 0.0,
+     "slide_before_p95_mps": 1.149
+    },
+    "Right": {
+     "contacts": [
+      {
+       "t0": 0.0,
+       "t1": 0.417,
+       "drift_mps": 0.0
+      },
+      {
+       "t0": 1.167,
+       "t1": 1.65,
+       "drift_mps": 0.0
+      }
+     ],
+     "ik_reach_err_m": 0.008,
+     "slide_before_p95_mps": 1.327
+    }
+   },
+   "frames": 100,
+   "dur": 1.65
+  }
+ },
+ "stand": {
+  "L0": 0.995,
+  "planted_frames": 202,
+  "L_range": [
+   0.722,
+   0.979
+  ],
+  "old_kH_foot_err_mm": [
+   -52.4,
+   -1.2
+  ],
+  "fixed_kH_foot_err_mm": [
+   1.5,
+   2.0
+  ]
+ }
+}

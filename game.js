@@ -3719,6 +3719,10 @@ function applyBb(rig, bb, clips) {
   const isUnder = (n, anc) => { for (let o = A[n]; o; o = o.parent) if (o.name === anc) return true; return false; };
   const kL = (() => { const L = M => ['mixamorigLeftLeg', 'mixamorigLeftFoot'].reduce((a, k) => a + (M[k] ? M[k].position.length() * M[k].parent.getWorldScale(new T.Vector3()).y : 0), 0); return L(A) / Math.max(0.1, L(S)); })();
   const hA = wp(A.mixamorigHips);
+  // v4b: standing hips-above-feet of both skeletons, taken from their rest poses before anything is baked
+  const FEET = ['mixamorigLeftFoot', 'mixamorigRightFoot', 'mixamorigLeftToeBase', 'mixamorigRightToeBase'];
+  const footA = Math.min(...FEET.filter(k => A[k]).map(k => wp(A[k]).y));
+  const standS = wp(S.mixamorigHips).y - Math.min(...FEET.filter(k => S[k]).map(k => wp(S[k]).y));
   const bake = (clip, name, mirror, loopFix, chestT, headT, full, yawAt) => {
     const act = mixer.clipAction(clip); act.reset(); act.setEffectiveWeight(1); act.play();
     const n0 = clip.tracks.find(t => /Hips\.quaternion$/.test(t.name));
@@ -3777,8 +3781,11 @@ function applyBb(rig, bb, clips) {
     let posTr = null;
     if (full) { // v3v: hips height = source hips-above-lowest-foot, scaled by the standing hip ratio. Grounded frames keep the
       // feet on the floor (the gather crouch comes from the take); airborne frames add only leg tuck — the game owns the arc.
-      if (BB.stand == null) BB.stand = Math.max(0.3, hipY[0] - footY[0]);
-      const kH = hA.y / BB.stand, pv = [];
+      // v4b: reference stance = the source skeleton's rest pose (it was the first frame of the first take, so a take that
+      // starts crouched floated every planted foot), and scale = rig / source standing hips-above-feet (it was hA.y / stand,
+      // which treats the ankle joints as if they were on the floor; they stand ~0.2 m up). Planted feet now stay planted.
+      if (BB.stand == null) BB.stand = Math.max(0.3, standS);
+      const kH = (hA.y - footA) / BB.stand, pv = [];
       for (let i = 0; i < times.length; i++) {
         const dy = Math.min(0.02, (hipY[i] - footY[i]) - BB.stand) * kH;
         const v = A.mixamorigHips.parent.worldToLocal(new T.Vector3(hA.x, hA.y + dy, hA.z)); pv.push(v.x, v.y, v.z);
@@ -10225,15 +10232,19 @@ if (!IS_TOUCH) $('a2hs').style.display = 'none';
           XBOT.clips = clips;
           // v3s: Mixamo run/sprint/dribble on our rig (hooper_mx2.glb). ?mx=0 keeps the v3r clips for A/B.
           if (/[?&]mx=0/.test(location.search)) { finish(null); return; }
-          new GLTFLoader().load('assets/hooper_mx2.glb', x => {
-            try { applyMx2(g.scene, x, clips); } catch (e) { console.warn('mx2', e); }
-            // v3t: Rohr dribble + crossover (hooper_bb.glb). ?bb=0 keeps the v3s dribble for A/B.
+          // v3t: dribble / crossover / shots / dunk (hooper_bb.glb). ?bb=0 keeps the v3s dribble for A/B.
+          // v4b: loaded whether or not hooper_mx2.glb is there (a missing mx2 used to skip the bb clips too).
+          const loadBb = () => {
             if (/[?&]bb=0/.test(location.search)) { finish(null); return; }
             new GLTFLoader().load('assets/hooper_bb.glb', y => {
               try { applyBb(g.scene, y, clips); } catch (e) { console.warn('bb', e); }
               finish(null);
             }, undefined, err => { console.warn('hooper_bb', err); finish(null); });
-          }, undefined, err => { console.warn('hooper_mx2', err); finish(null); });
+          };
+          new GLTFLoader().load('assets/hooper_mx2.glb', x => {
+            try { applyMx2(g.scene, x, clips); } catch (e) { console.warn('mx2', e); }
+            loadBb();
+          }, undefined, err => { console.warn('hooper_mx2', err); loadBb(); });
         }, undefined, err => { console.warn('hooper_mocap', err); finish(null); });
       } else {
         finish(null);

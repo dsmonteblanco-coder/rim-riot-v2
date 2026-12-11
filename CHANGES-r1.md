@@ -35,3 +35,24 @@ The numbers below come from headless runs, with the same scripted stick input an
 
 ## Not changed
 - Gameplay odds, ratings, shot windows, AI play calling and the broadcast camera framing.
+
+# Rim Riot v4b: rebuilt basketball clips (assets/hooper_bb.glb)
+
+`hooper_bb.glb` was missing from the repo. It is rebuilt from the CMU basketball takes already in `hooper_mocap.glb`,
+retargeted and cleaned in headless Blender (tools/bb, see its README), and checked frame by frame through the game's own
+`applyBb()` at 120 Hz.
+
+- **Dribble** (1.8 s loop, hand lowest at 0 / 0.9 / 1.8) and **crossover** (release 0.2, catch 0.5833, left release
+  1.1167): CMU trunk sway with the ball arms on exact IK bounce paths, eyes up the floor, relaxed off-hand guard.
+- **Jump shot, layup, dunk**: full-body CMU takes on the game's event table, planted feet locked with IK (slide p95
+  ≤ 0.11 m/s, was up to 2.5 m/s in the raw takes), mocap jitter filtered, one-hand dunk reach over the rim.
+- Worst velocity pop per frame is 2.5° (dribble 0.8°). The loop seam is 0.05°.
+
+## Game code
+- **applyBb hips height:** the reference stance now comes from the source skeleton's rest pose, and the scale is
+  rig / source standing hips-above-feet. Before, it was the first frame of the first take and `hips height / stand`,
+  which treated the ankle joints as if they were on the floor, so planted feet floated or sank by several cm.
+- **Loader:** `hooper_bb.glb` now loads even when `hooper_mx2.glb` is missing. Before, a missing mx2 also skipped every
+  bb clip, so the dribble, crossover, shots and dunk fell back to the old clips.
+- **End-of-clip pop:** fixed in the asset (a guard channel). Three's mixer wrapped the last baked frame to frame 0.
+- Service worker cache bumped to `v4b-bb`.
