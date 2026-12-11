@@ -10241,6 +10241,9 @@ if (!IS_TOUCH) $('a2hs').style.display = 'none';
               finish(null);
             }, undefined, err => { console.warn('hooper_bb', err); finish(null); });
           };
+          // v4b: hooper_bb supersedes everything mx2 did by default (its dribble + ball sync), and mx2's run/sprint only
+          // ran with ?mxrun=1, so mx2 is opt-in now (?mx2=1 or ?mxrun=1) instead of a failed request on every load.
+          if (!/[?&](mx2|mxrun)=1/.test(location.search)) { loadBb(); return; }
           new GLTFLoader().load('assets/hooper_mx2.glb', x => {
             try { applyMx2(g.scene, x, clips); } catch (e) { console.warn('mx2', e); }
             loadBb();

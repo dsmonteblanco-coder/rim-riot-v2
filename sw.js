@@ -1,6 +1,6 @@
 /* Rim Riot service worker. Bump CACHE_VERSION on each production deploy so
    clients pick up new game files and models. */
-const CACHE_VERSION = 'rrv2-2026-12-11-v4b-bb';
+const CACHE_VERSION = 'rrv2-2026-12-11-v4b-bb2';
 const CACHE = 'rim-riot-v2-' + CACHE_VERSION;
 const PRECACHE = [
   './',

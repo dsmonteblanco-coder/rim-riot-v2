@@ -55,4 +55,8 @@ retargeted and cleaned in headless Blender (tools/bb, see its README), and check
 - **Loader:** `hooper_bb.glb` now loads even when `hooper_mx2.glb` is missing. Before, a missing mx2 also skipped every
   bb clip, so the dribble, crossover, shots and dunk fell back to the old clips.
 - **End-of-clip pop:** fixed in the asset (a guard channel). Three's mixer wrapped the last baked frame to frame 0.
+- `hooper_mx2.glb` is now opt-in (`?mx2=1` or `?mxrun=1`): hooper_bb supersedes everything it did by default, so the
+  game no longer makes a failed request for it on every load.
+- Playtested headless CPU vs CPU (tools/bb/playtest.py): no console errors, every bb clip fires, no NaN bones, no feet
+  through the floor, no arm-integrity violations.
 - Service worker cache bumped to `v4b-bb`.

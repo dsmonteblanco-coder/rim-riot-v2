@@ -42,3 +42,9 @@ Max velocity pop ≤ 2.5° per frame (dribble 0.8°), planted-foot slide p95 ≤
 floor, loop seam 0.05°, every event within one 60 fps frame. `sheet.html` + `shot.py` render key-frame contact sheets
 (`sheet_dribble_xo.png`, `sheet_shots.png`): `python3 -m http.server` in a folder holding the repo as `game/` and the
 build as `out/`, then `python3 shot.py '<rows json>' out.png [bb url]`.
+
+## In-game playtest
+`python3 -m http.server` in the repo, then `python3 playtest.py http://127.0.0.1:8000/index.html 150` plays CPU vs CPU
+headless (game time via `__rr.simulate`) and reports clip usage, NaN/runaway bones, feet below the floor, arm-integrity
+violations and console errors. `capture.py <url> <prefix>` screenshots the real game while each bb clip is playing.
+Last run (150 s): every clip fired, 0 bad bones, 0 of 30,000 foot samples below the floor, 0 arm violations, no errors.
