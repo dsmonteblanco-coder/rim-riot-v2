@@ -13,6 +13,23 @@ import * as RO from './roster.js';
 import * as AU from './audio.js';
 
 const $ = id => document.getElementById(id);
+// r1: hosts with a strict Content-Security-Policy (connect-src without data:) refuse fetch() of a data: URI, so a .gltf with
+// embedded base64 buffers failed to load ('LOAD ERROR'). Hand every data: URL to the loaders as a blob: URL instead.
+{
+  const _blobUrls = new Map();
+  THREE.DefaultLoadingManager.setURLModifier(url => {
+    if (typeof url !== 'string' || !url.startsWith('data:')) return url;
+    let u = _blobUrls.get(url); if (u) return u;
+    try {
+      const comma = url.indexOf(','), head = url.slice(5, comma), b64 = /;base64/i.test(head);
+      const mime = head.split(';')[0] || 'application/octet-stream', body = url.slice(comma + 1);
+      let bytes;
+      if (b64) { const s = atob(body); bytes = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i); }
+      else bytes = new TextEncoder().encode(decodeURIComponent(body));
+      u = URL.createObjectURL(new Blob([bytes], { type: mime })); _blobUrls.set(url, u); return u;
+    } catch (e) { return url; }
+  });
+}
 const IS_TOUCH = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
 const IS_MOBILE = RO.isMobileClient();
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -276,6 +293,12 @@ let linesTex = null;
 function drawCourt() {
   const W = OV_W * PPM, H = Math.round(OV_H * PPM);
   const T0 = TEAMS[0], T1 = TEAMS[1];
+  // r1 court: a home court in the home franchise's colors (2K/broadcast look): solid painted keys, a painted out-of-bounds
+  // border with the city and nickname, and the franchise badge at center court. Original badge (roster drawLogo), no real marks.
+  const F0 = (RO.franchiseById && RO.franchiseById(T0.fid)) || { c1: T0.primary, c2: T0.secondary, city: T0.name, nick: '', abbr: T0.abbr || '', emblem: 'star' };
+  const lum = h => { const c = new THREE.Color(h); return c.r * 0.3 + c.g * 0.59 + c.b * 0.11; };
+  const paint = lum(F0.c1) > 0.82 ? F0.c2 : F0.c1, trim = lum(F0.c2) > 0.82 || Math.abs(lum(F0.c2) - lum(paint)) < 0.12 ? '#f3f3f3' : F0.c2;
+  const border = (() => { const c = new THREE.Color(paint).multiplyScalar(lum(paint) > 0.45 ? 0.55 : 0.8); return '#' + c.getHexString(); })();
   const tex = canvasTex(W, H, (g) => {
     const X = x => (x / OV_W + 0.5) * W, Z = z => (z / OV_H + 0.5) * H, M = m => m * PPM;
     g.clearRect(0, 0, W, H);
@@ -288,33 +311,38 @@ function drawCourt() {
     g.globalAlpha = 0.07;
     for (let i = 0; i < 56; i++) { g.fillStyle = i % 2 ? '#000' : '#fff'; g.fillRect(0, i / 56 * H, W, H / 110); }
     g.globalAlpha = 1;
-    // cut the in-bounds floor so the PBR maple shows through
+    // r1: painted out-of-bounds border (1.5 m) all round, in the home color, then cut the in-bounds floor so the maple shows
+    { const B = 1.5; g.fillStyle = hexA(border, 0.93); g.fillRect(X(-HL - B), Z(-HW - B), M(HL * 2 + B * 2), M(HW * 2 + B * 2)); }
     g.clearRect(X(-HL), Z(-HW), M(HL * 2), M(HW * 2));
-    // baseline apron strips (team color)
-    g.fillStyle = hexA(T0.primary, 0.82); g.fillRect(X(-HL), Z(-HW) - M(1.2), M(HL * 2), M(1.2));
-    g.fillStyle = hexA(T1.primary, 0.55); g.fillRect(X(-HL), Z(HW), M(HL * 2), M(0.55));
-    g.font = `bold ${M(0.72)}px Arial Black, Arial`; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.shadowColor = 'rgba(0,0,0,0.55)'; g.shadowBlur = M(0.08); g.shadowOffsetY = M(0.03);
-    g.fillStyle = '#fff'; g.fillText(T0.name.toUpperCase(), X(-7), Z(-HW) - M(0.6)); g.fillText(T1.name.toUpperCase(), X(7), Z(-HW) - M(0.6));
-    g.shadowBlur = 0; g.shadowOffsetY = 0;
-    for (const s of [-1, 1]) { g.save(); g.translate(X(s * (HL + 0.85)), Z(0)); g.rotate(-s * Math.PI / 2); g.fillStyle = 'rgba(255,255,255,0.7)'; g.font = `bold ${M(0.68)}px Arial Black, Arial`; g.fillText('RIM RIOT', 0, 0); g.restore(); }
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = M(0.05);
+    // far sideline (the broadcast side): the city, twice, big; near sideline: the nickname
+    g.fillStyle = 'rgba(255,255,255,0.92)'; g.font = `italic 900 ${M(0.86)}px Arial Black, Arial`;
+    for (const x of [-7.2, 7.2]) g.fillText((F0.city || T0.name).toUpperCase(), X(x), Z(-HW) - M(0.74));
+    g.fillStyle = hexA(trim, 0.95); g.font = `italic 900 ${M(0.8)}px Arial Black, Arial`;
+    g.save(); g.translate(X(0), Z(HW) + M(0.74)); g.rotate(Math.PI); g.fillText((F0.nick || T0.name).toUpperCase(), 0, 0); g.restore();
+    // baselines: nickname read from the court
+    for (const s of [-1, 1]) { g.save(); g.translate(X(s * (HL + 0.75)), Z(0)); g.rotate(-s * Math.PI / 2); g.fillStyle = 'rgba(255,255,255,0.9)'; g.font = `italic 900 ${M(0.72)}px Arial Black, Arial`; g.fillText((F0.nick || 'RIM RIOT').toUpperCase(), 0, 0); g.restore(); }
+    g.shadowBlur = 0;
     // painted keys — translucent so court grain reads through
     for (const s of [-1, 1]) {
       const bx = s * HL, len = 5.79, kw = 4.88;
-      g.fillStyle = hexA(s > 0 ? T1.primary : T0.primary, 0.48);
+      g.fillStyle = hexA(paint, 0.9); // r1: solid painted key in the home color (was 48% each team's kit color)
       g.fillRect(s > 0 ? X(bx - len) : X(bx), Z(-kw / 2), M(len), M(kw));
     }
     // center logo (fictional, not an NBA mark)
     g.save();
     g.translate(X(0), Z(0));
-    g.fillStyle = hexA(T0.primary, 0.55); g.beginPath(); g.arc(0, 0, M(1.83), 0, Math.PI * 2); g.fill();
-    g.strokeStyle = hexA(T0.secondary, 0.95); g.lineWidth = M(0.11); g.beginPath(); g.arc(0, 0, M(1.62), 0, Math.PI * 2); g.stroke();
-    g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = M(0.035); g.beginPath(); g.arc(0, 0, M(1.38), 0, Math.PI * 2); g.stroke();
-    g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = M(0.06);
-    g.fillStyle = '#fff'; g.font = `italic 900 ${M(0.58)}px Arial Black, Arial`; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.fillText('RIM', 0, M(-0.34));
-    g.fillStyle = hexA(T0.secondary, 1); g.fillText('RIOT', 0, M(0.36));
-    g.shadowBlur = 0;
+    // r1: center court = the home franchise badge, large, over a painted circle (like a broadcast home court)
+    g.fillStyle = hexA(paint, 0.88); g.beginPath(); g.arc(0, 0, M(1.83), 0, Math.PI * 2); g.fill();
+    if (RO.drawLogo && F0.id) {
+      const S = Math.round(M(3.1)), lc = document.createElement('canvas'); lc.width = lc.height = S;
+      RO.drawLogo(lc.getContext('2d'), F0, S);
+      g.shadowColor = 'rgba(0,0,0,0.4)'; g.shadowBlur = M(0.08); g.drawImage(lc, -S / 2, -S / 2); g.shadowBlur = 0;
+    } else {
+      g.fillStyle = '#fff'; g.font = `italic 900 ${M(0.58)}px Arial Black, Arial`; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('RIM', 0, M(-0.34)); g.fillText('RIOT', 0, M(0.36));
+    }
     g.restore();
     // official-style 2-inch lines
     const line = (w, col, fn) => { g.strokeStyle = col; g.lineWidth = M(w); g.lineJoin = 'round'; g.lineCap = 'round'; g.beginPath(); fn(); g.stroke(); };
@@ -597,7 +625,7 @@ function buildStands() {
   const bodyG = LITE ? new THREE.CapsuleGeometry(0.21, 0.4, 1, 5) : new THREE.CapsuleGeometry(0.21, 0.4, 2, 6); bodyG.translate(0, 0.62, 0);
   const headG = LITE ? new THREE.SphereGeometry(0.122, 6, 4) : new THREE.SphereGeometry(0.122, 8, 6); headG.translate(0, 1.1, 0);
   const mk = (geo, col) => {
-    const m = new THREE.MeshStandardMaterial({ roughness: 0.8 });
+    const m = new THREE.MeshStandardMaterial({ roughness: 0.8, color: 0xb8b8b8 }); // r1: stands a step darker than the court
     m.onBeforeCompile = sh => {
       Object.assign(sh.uniforms, crowdU);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform float uHype; attribute float aRand;')
@@ -716,6 +744,84 @@ for (const s of [-1, 1]) {
 // ceiling lights (visible as glow from high angles / reflections)
 const lampMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xfff4e0).multiplyScalar(4) });
 for (let i = -3; i <= 3; i++) for (const z of [-5, 5]) { const l = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.5), lampMat); l.position.set(i * 4.5, 18, z); world.add(l); }
+// r1 COURTSIDE (2K / broadcast look): scorer's table with an LED front, both team benches with seated reserves in their
+// kits, courtside fans past the benches, photographers kneeling on both baselines, LED panels on the stanchion pads.
+// Everything is merged per material: ~6 draw calls in all. Jersey colors follow the matchup (updateCourtside()).
+const courtside = { jersey: [], skin: null };
+function buildCourtside() {
+  const parts = { dark: [], seat: [], skin: [], fan: [], j0: [], j1: [], lens: [] };
+  const add = (key, geo, x, y, z, ry = 0, col) => {
+    geo.rotateY(ry); geo.translate(x, y, z);
+    if (col) { const c = new THREE.Color(col), n = geo.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; } geo.setAttribute('color', new THREE.BufferAttribute(a, 3)); }
+    parts[key].push(geo);
+  };
+  // seated person facing +ry (0 = facing +z, toward the court from the far side)
+  const seated = (x, z, ry, shirtKey, shirtCol, tall = 1) => {
+    const fx = Math.sin(ry), fz = Math.cos(ry);
+    add(shirtKey, new THREE.CapsuleGeometry(0.2 * tall, 0.34 * tall, 2, 6), x, 0.82 * tall, z, ry, shirtCol);           // torso
+    add('dark', new THREE.BoxGeometry(0.36, 0.16, 0.42), x + fx * 0.16, 0.5, z + fz * 0.16, ry);                       // thighs
+    add('dark', new THREE.BoxGeometry(0.3, 0.48, 0.14), x + fx * 0.38, 0.24, z + fz * 0.38, ry);                       // shins
+    add('skin', new THREE.SphereGeometry(0.115 * tall, 8, 6), x, 1.2 * tall + 0.04, z, 0, RO.SKIN_TONES[(Math.random() * 6) | 0]);
+  };
+  const T = HW + 1.62; // far-side courtside line (bench / table)
+  // scorer's table at midcourt
+  add('dark', new THREE.BoxGeometry(4.4, 0.78, 0.62), 0, 0.39, -(T + 0.05));
+  for (const x of [-1.5, -0.5, 0.5, 1.5]) seated(x, -(T + 0.62), 0, 'fan', ['#22252c', '#d9d9d9', '#3a3f4a', '#f3f3f3'][(Math.random() * 4) | 0]);
+  // team benches: chairs + 5 seated reserves in each team's kit
+  for (const [side, key] of [[-1, 'j0'], [1, 'j1']]) {
+    for (let i = 0; i < 8; i++) {
+      const x = side * (3.2 + i * 0.78);
+      add('seat', new THREE.BoxGeometry(0.5, 0.08, 0.48), x, 0.46, -T, 0);
+      add('seat', new THREE.BoxGeometry(0.5, 0.55, 0.07), x, 0.75, -T - 0.24, 0);
+      if (i < 6 && i !== 2) seated(x, -T + 0.02, 0, key, null, 1.12);
+    }
+  }
+  // courtside fans past the benches (far side) — reuse the crowd palette
+  for (const s of [-1, 1]) for (let i = 0; i < 6; i++) {
+    const x = s * (10.2 + i * 0.7); add('seat', new THREE.BoxGeometry(0.5, 0.08, 0.48), x, 0.46, -T, 0);
+    seated(x, -T + 0.02, 0, 'fan', new THREE.Color().setHSL(Math.random(), rand(0.15, 0.6), rand(0.25, 0.7)).getStyle());
+  }
+  // photographers kneeling on both baselines, cameras on the court
+  for (const s of [-1, 1]) for (const z of [-5.0, -3.6, -2.2, 2.2, 3.6, 5.0]) {
+    if (Math.random() < 0.3) continue;
+    const x = s * (HL + 1.0), ry = s > 0 ? -Math.PI / 2 : Math.PI / 2, fx = Math.sin(ry);
+    add('fan', new THREE.CapsuleGeometry(0.19, 0.26, 2, 6), x, 0.58, z, ry, '#1b1d22');
+    add('dark', new THREE.BoxGeometry(0.36, 0.2, 0.5), x, 0.18, z, ry);
+    add('skin', new THREE.SphereGeometry(0.11, 8, 6), x + fx * 0.04, 0.95, z, 0, RO.SKIN_TONES[(Math.random() * 6) | 0]);
+    add('dark', new THREE.BoxGeometry(0.16, 0.13, 0.14), x + fx * 0.2, 0.92, z, ry);
+    const lens = new THREE.CylinderGeometry(0.045, 0.05, 0.3, 10); lens.rotateX(Math.PI / 2); add('lens', lens, x + fx * 0.42, 0.92, z, ry);
+  }
+  const mats = {
+    dark: new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.85 }),
+    seat: new THREE.MeshStandardMaterial({ color: 0x23252b, roughness: 0.6, metalness: 0.2 }),
+    skin: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }),
+    fan: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 }),
+    j0: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }),
+    j1: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }),
+    lens: new THREE.MeshStandardMaterial({ color: 0x0b0b0d, roughness: 0.25, metalness: 0.6 }),
+  };
+  for (const k in parts) {
+    if (!parts[k].length) continue;
+    const g = parts[k].length === 1 ? parts[k][0] : mergeGeometries(parts[k].map(x => x.index ? x : x), false);
+    if (!g) continue;
+    const m = new THREE.Mesh(g, mats[k]); m.matrixAutoUpdate = false; m.updateMatrix(); world.add(m);
+    if (k === 'j0' || k === 'j1') courtside.jersey[k === 'j0' ? 0 : 1] = mats[k];
+  }
+  // scorer's-table LED front + LED panels on the stanchion pads (a still slice of the scrolling board)
+  const tabLed = new THREE.Mesh(new THREE.PlaneGeometry(4.3, 0.56), ledMat); tabLed.position.set(0, 0.42, -(T + 0.05) + 0.315); world.add(tabLed);
+  const padTex = ledTex.clone(); padTex.repeat.set(0.55, 1); padTex.offset.x = 0.2; padTex.needsUpdate = true;
+  const padLed = new THREE.MeshBasicMaterial({ map: padTex, color: new THREE.Color(0xffffff).multiplyScalar(2.0) });
+  for (const h of hoopParts) {
+    const bx = h.base.position.x, s = h.s;
+    const front = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.95), padLed); front.position.set(bx - s * 0.805, 0.66, 0); front.rotation.y = s > 0 ? -Math.PI / 2 : Math.PI / 2; world.add(front);
+    for (const zs of [-1, 1]) { const side = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 0.95), padLed); side.position.set(bx, 0.66, zs * 0.855); side.rotation.y = zs > 0 ? 0 : Math.PI; world.add(side); }
+  }
+  updateCourtside();
+}
+function updateCourtside() {
+  for (let t = 0; t < 2; t++) { const m = courtside.jersey[t]; if (m && TEAMS[t]) m.color.set(TEAMS[t].primary); }
+}
+buildCourtside();
 // hooper29: merge static arena boxes by material (stands risers, walls, roof, truss, lamps, LED housings) → a handful of draw calls.
 (function mergeStaticArena() {
   const groups = new Map();
@@ -739,6 +845,17 @@ if (LITE) {
   linesMat.clearcoat = 0;
   if (reflector) { reflector.visible = false; }
 }
+// r1 LIGHTING (broadcast look): a brighter, cleaner floor under a soft pool of light; the stands fall off darker around it.
+// Cheap on phones: one additive floor quad, no extra lights.
+renderer.toneMappingExposure = 1.15;
+key.intensity = 2.85; key.userData.baseI = 2.85;
+const courtPool = (() => {
+  const t = canvasTex(256, 160, (g, w, h) => { const gr = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    gr.addColorStop(0, 'rgba(255,247,234,1)'); gr.addColorStop(0.55, 'rgba(255,244,228,0.62)'); gr.addColorStop(1, 'rgba(255,240,220,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h); }, true);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(36, 22.5), new THREE.MeshBasicMaterial({ map: t, transparent: true, opacity: LITE ? 0.16 : 0.11, blending: THREE.AdditiveBlending, depthWrite: false }));
+  m.rotation.x = -Math.PI / 2; m.position.y = 0.006; m.renderOrder = 1; world.add(m); return m;
+})();
 
 
 // ------------------------------------------------------------------ players (hooper.glb by default; ?models=classic keeps the procedural X Bot)
@@ -9500,7 +9617,7 @@ function buildTeams() {
     handRing.rotation.x = -Math.PI / 2; world.add(handRing);
   }
   // refresh team-colored props
-  drawCourt(); hoopParts.forEach((hp, h) => { const c = new THREE.Color(h === 0 ? TEAMS[1].primary : TEAMS[0].primary); hp.base.material.color.copy(c); hp.pole.material.color.copy(c); });
+  drawCourt(); if (typeof updateCourtside === 'function') updateCourtside(); hoopParts.forEach((hp, h) => { const c = new THREE.Color(h === 0 ? TEAMS[1].primary : TEAMS[0].primary); hp.base.material.color.copy(c); hp.pole.material.color.copy(c); });
   $('matchup').textContent = `${TEAMS[0].name.toUpperCase()} vs ${TEAMS[1].name.toUpperCase()}`;
 }
 let userRing = null, handRing = null;
