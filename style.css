@@ -85,6 +85,8 @@ body.touchdev .keyhelp{display:none}body.touchdev .touchhelp{display:block}
 #touch.can-trick:not(.def) #b-trick{display:flex}
 body.editing #b-trick{display:flex}
 #b-trick.cooling{opacity:.45}
+#b-dunk{width:60px;height:60px;background:rgba(255,190,0,.5);font-size:11px;letter-spacing:.3px}
+body:not(.editing) #touch.def #b-dunk{display:none}
 #touch.def #b-shoot{background:rgba(230,40,60,.5)}
 #touch.def #b-pass{background:rgba(255,200,0,.45)}
 body:not(.editing) #touch.def #b-move{display:none}
@@ -217,3 +219,5 @@ body.editing .ctl{outline:2px dashed #ff9a3a;outline-offset:3px}
 #teamsel .ts-foot{display:flex;gap:10px;flex:0 0 auto;padding-bottom:max(8px,env(safe-area-inset-bottom))}
 #teamsel .ts-foot button{min-height:48px;min-width:110px}
 @media (max-height:440px){#teamsel{gap:6px}#teamsel .ts-grid{grid-template-columns:repeat(10,minmax(0,1fr));gap:5px;padding:2px;align-content:start}#teamsel .ts-team{min-height:0;padding:4px 2px;border-radius:9px}#teamsel .ts-team b{font-size:9.5px;letter-spacing:-.01em;line-height:1.05;max-width:100%;text-align:center}#teamsel .ts-team i{font-size:8.5px;letter-spacing:-.01em;line-height:1.05;max-width:100%;text-align:center}#teamsel .ts-team img{width:26px;height:26px}#teamsel .ts-foot button{min-height:42px}#teamsel .ts-side{min-height:46px}#teamsel .ts-side img{width:34px;height:34px}}
+
+

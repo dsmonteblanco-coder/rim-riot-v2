@@ -52,6 +52,22 @@ const DIFF = {
   blockDelayHome: 1.35,   // slower blocks vs team 0
   aiShove: 0              // SHOVE control is gone; AI no longer shoves
 };
+// r1 (refine-1): movement & contact feel in one place. MOVEMENT setting: 'balanced' (default) or 'snappy' (exact v4a feel).
+// The v4a human response (90% of the stick velocity in ~0.11 s, 38 m/s²) out-ran the gait: the legs could not take
+// steps that fast, so the feet skated and the body ran sideways through cuts. Balanced keeps it quick (~0.2 s) but
+// lets the body turn first and the stride keep up.
+const FEEL_PRESETS = {
+  balanced: { userTau: 0.085, userAccCap: 21, userFaceK: 13, userFaceRate: 13, turnHoldErr: 1.05, turnHoldSpd: 2.6, locoK: 1 }, // locoK 1.6 measured worse (foot slip +20%)
+  snappy:   { userTau: 0.048, userAccCap: 38, userFaceK: 0,  userFaceRate: 0,  turnHoldErr: 0,    turnHoldSpd: 0,   locoK: 1 },
+};
+const FEEL = {
+  // contact (both presets): shoulder radius floor and scale — v4a 0.40 × 1.16 kept bodies ≥ 0.93 m apart (invisible walls)
+  bodyR: 0.36, bodyK: 1.06, mateGap: 1.0, avoidOpp: 0.26, avoidMate: 0.48,
+  ...FEEL_PRESETS.balanced,
+};
+function applyFeel(name) { Object.assign(FEEL, FEEL_PRESETS[name] || FEEL_PRESETS.balanced); }
+// r1: test-harness metrics (overlap log, etc.) only when a test is driving the page — they cost a 45-pair scan per step.
+const METRICS = !/[?&]metrics=0/.test(location.search) && ((typeof navigator !== 'undefined' && navigator.webdriver) || /[?&](metrics|debug)=1/.test(location.search));
 
 // Human on the stick only. Autoplay (CPU vs CPU) must not inherit user windows / contest relief
 // even though giveBall parks userIdx on the team-0 ball-handler. Do not use isAutoSkip() here —
@@ -65,6 +81,9 @@ function autoplayCpu() { return !!(game.autoplay || (typeof window !== 'undefine
 
 let options = RO.loadOptions();
 AU.setEnabled(options.sound);
+if (!FEEL_PRESETS[options.feel]) options.feel = 'balanced';
+applyFeel(options.feel);
+if (typeof window !== 'undefined' && window.__feelOverride) Object.assign(FEEL, window.__feelOverride); // test/tuning hook
 
 // ------------------------------------------------------------------ renderer
 const canvas = $('c');
@@ -418,8 +437,9 @@ for (let h = 0; h < 2; h++) {
   const rimG = new THREE.Group(); rimG.position.copy(hp); grp.add(rimG);
   const rim = new THREE.Mesh(new THREE.TorusGeometry(RIM_R, 0.016, 10, 40), rimMat);
   rim.rotation.x = Math.PI / 2; rim.castShadow = true; rimG.add(rim);
-  const brk = new THREE.Mesh(new THREE.BoxGeometry(Math.abs(BOARD_X - RIM_X) + 0.02, 0.045, 0.15), rimMat);
-  brk.position.set(s * (BOARD_X - RIM_X) * 0.5, -0.01, 0); rimG.add(brk);
+  const brkL = Math.abs(BOARD_X - RIM_X) - RIM_R + 0.04; // v3y: from the ring's back edge to the board (it used to run through the hoop centre)
+  const brk = new THREE.Mesh(new THREE.BoxGeometry(brkL, 0.045, 0.15), rimMat);
+  brk.position.set(s * (RIM_R - 0.02 + brkL * 0.5), -0.01, 0); rimG.add(brk);
   nets.push(makeNet(hp)); hoopParts.push({ grp, base, pole, pad, rimG, rim, brk, flex: 0, rattle: 0, s, board, frame, bx0: board.position.x, fx0: frame.position.x, px0: pad.position.x, bshake: 0 });
 }
 function makeNet(c) {
@@ -474,13 +494,35 @@ function netKick(h, strength) {
     q.o.z += dx * strength * 0.018;
   }
 }
+// v3x: the rim is a damped spring (≈4.5 Hz, ζ≈0.16): a slam kicks it down, it springs back past rest and wobbles out.
 function rimFlex(k, strength) {
   const h = hoopParts[k]; if (!h) return;
-  h.flex = Math.min(1.15, (h.flex || 0) + strength);
+  h.fv = Math.min(30, (h.fv || 0) + strength * 26);
   h.rattle = Math.min(1, (h.rattle || 0) + strength * 0.85);
   h.bshake = Math.min(1, (h.bshake || 0) + strength * 0.55); // hooper36: the glass/stanchion shakes with the rim
 }
 // hooper36: subtle backboard shudder on a glass hit (visual only)
+// v3y: clearance of a sphere (centre pt, radius r) to the live (flexed/tilted) rim torus; writes the push-out direction to out (unit)
+const _rcm = new THREE.Matrix4(), _rcp = new THREE.Vector3();
+let _rcLive = -1; // hoop index whose inverse matrix is cached for this pass (see rimClrBegin)
+function rimClrBegin(k) { const h = hoopParts[k]; if (!h || !h.rimG) { _rcLive = -1; return; } h.rimG.updateMatrixWorld(true); _rcm.copy(h.rimG.matrixWorld).invert(); _rcLive = k; }
+function rimClr(k, pt, r, out) {
+  const h = hoopParts[k]; if (!h || !h.rimG) return 9;
+  if (_rcLive !== k) { h.rimG.updateMatrixWorld(true); _rcm.copy(h.rimG.matrixWorld).invert(); }
+  _rcp.copy(pt).applyMatrix4(_rcm);
+  const rho = Math.hypot(_rcp.x, _rcp.z) || 1e-6, dr = rho - RIM_R, d = Math.hypot(dr, _rcp.y) || 1e-6;
+  let best = d - 0.016 - r;
+  if (out) out.set(_rcp.x / rho * dr / d, _rcp.y / d, _rcp.z / rho * dr / d).transformDirection(h.rimG.matrixWorld);
+  // bracket (rim back edge -> board)
+  const bA = h.s * (RIM_R - 0.02), bB = h.s * (BOARD_X - RIM_X), x0 = Math.min(bA, bB), x1 = Math.max(bA, bB);
+  const qx = Math.max(x0, Math.min(x1, _rcp.x)), qy = Math.max(-0.0325, Math.min(0.0125, _rcp.y)), qz = Math.max(-0.075, Math.min(0.075, _rcp.z));
+  const bd = Math.hypot(_rcp.x - qx, _rcp.y - qy, _rcp.z - qz) - r;
+  if (bd < best) { best = bd; if (out) { out.set(_rcp.x - qx, _rcp.y - qy || 0.001, _rcp.z - qz); if (out.lengthSq() < 1e-8) out.set(0, 1, 0); out.normalize().transformDirection(h.rimG.matrixWorld); } }
+  // backboard glass face
+  if (pt.y > 2.9 - r && pt.y < 3.97 + r && Math.abs(pt.z) < 0.915 + r) { const gd = BOARD_X - 0.014 - h.s * pt.x - r; if (gd < best) { best = gd; if (out) out.set(-h.s, 0, 0); } }
+  return best;
+}
+function rimHold(k, amt) { const h = hoopParts[k]; if (h) { h.hold = Math.max(h.hold || 0, amt); h.holdT = 0.08; } }
 function boardShake(k, strength) { const h = hoopParts[k]; if (h) h.bshake = Math.min(1, (h.bshake || 0) + strength); }
 function heatRim(k, amt = 1) {
   const h = hoopParts[k]; if (!h) return;
@@ -494,7 +536,10 @@ function heatRim(k, amt = 1) {
 function updateHoops(dt) {
   for (let k = 0; k < hoopParts.length; k++) {
     const h = hoopParts[k];
-    h.flex *= Math.exp(-8 * dt);
+    { const W = 28, Z = 0.16; h.holdT = Math.max(0, (h.holdT || 0) - dt); if (!h.holdT) h.hold = (h.hold || 0) * Math.exp(-10 * dt);
+      const sub = dt > 0.02 ? 2 : 1, hh = dt / sub;
+      for (let i = 0; i < sub; i++) { h.fv = (h.fv || 0) + (-W * W * ((h.flex || 0) - (h.hold || 0)) - 2 * Z * W * (h.fv || 0)) * hh; h.flex = clamp((h.flex || 0) + h.fv * hh, -0.45, 1.2); }
+      if (h.hold > 0.05) h.bshake = Math.max(h.bshake || 0, 0.12); }
     h.rattle *= Math.exp(-10 * dt);
     h.bshake = (h.bshake || 0) * Math.exp(-7 * dt);
     if (h.board) { const off = h.bshake > 0.004 ? Math.sin(simTime * 57) * h.bshake * 0.010 : 0; h.board.position.x = h.bx0 + off; h.frame.position.x = h.fx0 + off; h.pad.position.x = h.px0 + off; }
@@ -503,6 +548,10 @@ function updateHoops(dt) {
       h.rimG.rotation.z = h.s * tilt;
       h.rimG.rotation.x = Math.sin(simTime * 62) * h.rattle * 0.02;
       h.rimG.position.y = RIM_Y - h.flex * 0.045;
+      // v3x: the net's top ring rides the flexing rim (front of the rim dips, cords follow)
+      const net = nets[k];
+      if (net) { const sa = Math.sin(h.s * h.rimG.rotation.z), dy0 = RIM_Y - h.flex * 0.045 - net.c.y;
+        for (let i = 0; i < net.pts.length; i++) { const q = net.pts[i]; if (!q.pin) continue; const ny = q.rest.y + dy0 + (q.rest.x - net.c.x) * sa * h.s; q.o.y = q.p.y; q.p.y = ny; } }
     }
     h.heat = (h.heat || 0) * Math.exp(-1.8 * dt);
     if (h.hotMat) {
@@ -1115,7 +1164,10 @@ function kitMaterial(kind, team, pd) {
     const useNum = kind === 'jersey' ? '1' : '0';
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vNumUv;' + (kind === 'jersey' ? '\nattribute vec3 numUv;\nvarying float vNumFace;' : ''))
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\n  vNumUv = ' + (kind === 'jersey' ? 'numUv.xy;\n  vNumFace = numUv.z' : 'vec2(-1.0)') + ';');
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\n  vNumUv = ' + (kind === 'jersey' ? 'numUv.xy;\n  vNumFace = numUv.z' : 'vec2(-1.0)') + ';')
+      // v3w: the body's deltoid/chest skin sat 0–1 cm in front of the jersey at the armholes (different skin weights) →
+      // sawtooth z-fight edge. The jersey wins the depth test within 3.5 cm (view-space bias; silhouette unchanged).
+      .replace('#include <project_vertex>', '#include <project_vertex>' + (kind === 'jersey' ? '\n  gl_Position = projectionMatrix * (mvPosition + vec4(0.0, 0.0, 0.02, 0.0));' : ''));
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying vec2 vNumUv;\n${kind === 'jersey' ? 'varying float vNumFace;' : ''}\nuniform vec3 uBase, uTrim, uAccent, uOutline;\nuniform sampler2D uNumTex;`)
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -1138,7 +1190,7 @@ function kitMaterial(kind, team, pd) {
         ${kind === 'jersey' ? '' : '*/'}
         diffuseColor.rgb = col;`);
   };
-  m.customProgramCacheKey = () => 'rrkit34-' + kind;
+  m.customProgramCacheKey = () => 'rrkit36-' + kind;
   return m;
 }
 const SKIN_NORM = [];
@@ -1347,7 +1399,116 @@ function preferKitColor(mesh) {
   }
   if (uniform) g.setAttribute('color', c1);
 }
+// v3w: jersey ↔ body skin fit (the GLB is meshopt-compressed, so this is the Blender "Data Transfer → vertex groups,
+// nearest face-interpolated" step done once at load). Root cause of the jagged armholes: the jersey's own weights near the
+// shoulders were stiffer than the body's (deltoid/clavicle/upper-arm), so with the arms down or overhead the body skin slid
+// out through the jersey in a sawtooth. Each jersey vertex now takes the inverse-distance blend of its nearest body
+// vertices' weights (top 4 bones), then one smoothing pass over jersey neighbours. Shared geometry → done once.
+function fitJersey(model) {
+  let body = null, jer = null;
+  model.traverse(o => { if (o.isSkinnedMesh) { if (o.name === 'RR_Body') body = o; else if (o.name === 'RR_Jersey') jer = o; } });
+  if (!body || !jer || jer.geometry.userData.fit || body.skeleton !== jer.skeleton && body.skeleton.bones.length !== jer.skeleton.bones.length) return;
+  const gB = body.geometry, gJ = jer.geometry, pB = gB.attributes.position, pJ = gJ.attributes.position;
+  const siB = gB.attributes.skinIndex, swB = gB.attributes.skinWeight, siJ = gJ.attributes.skinIndex, swJ = gJ.attributes.skinWeight;
+  const v = new THREE.Vector3(), nB = pB.count, nJ = pJ.count, PB = new Float32Array(nB * 3), PJ = new Float32Array(nJ * 3);
+  let y0 = 1e9, y1 = -1e9;
+  for (let i = 0; i < nB; i++) { v.fromBufferAttribute(pB, i).applyMatrix4(body.bindMatrix); PB[i * 3] = v.x; PB[i * 3 + 1] = v.y; PB[i * 3 + 2] = v.z; y0 = Math.min(y0, v.y); y1 = Math.max(y1, v.y); }
+  for (let i = 0; i < nJ; i++) { v.fromBufferAttribute(pJ, i).applyMatrix4(jer.bindMatrix); PJ[i * 3] = v.x; PJ[i * 3 + 1] = v.y; PJ[i * 3 + 2] = v.z; }
+  const H = Math.max(1e-3, y1 - y0), cs = H / 60, key = (x, y, z) => (Math.floor(x / cs) * 73856093) ^ (Math.floor(y / cs) * 19349663) ^ (Math.floor(z / cs) * 83492791);
+  const grid = new Map();
+  for (let i = 0; i < nB; i++) { const k = key(PB[i * 3], PB[i * 3 + 1], PB[i * 3 + 2]); let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(i); }
+  const bones = body.skeleton.bones, armToShoulder = {};
+  bones.forEach((b, i) => { const mm = /(Left|Right)(Arm|ForeArm|Hand)$/.exec(b.name.replace(/^mixamorig:?/, '')); if (mm) { const si = bones.findIndex(o => o.name.replace(/^mixamorig:?/, '') === mm[1] + 'Shoulder'); if (si >= 0) armToShoulder[i] = si; } });
+  const maxD = H * 0.05, W = new Float32Array(nJ * 4), I = new Uint16Array(nJ * 4);
+  let moved = 0;
+  for (let j = 0; j < nJ; j++) {
+    const x = PJ[j * 3], y = PJ[j * 3 + 1], z = PJ[j * 3 + 2], cand = [];
+    for (let r = 1; r <= 3 && cand.length < 6; r++) {
+      cand.length = 0;
+      for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) for (let dz = -r; dz <= r; dz++) {
+        const a = grid.get(key(x + dx * cs, y + dy * cs, z + dz * cs)); if (!a) continue;
+        for (const i of a) { const ex = PB[i * 3] - x, ey = PB[i * 3 + 1] - y, ez = PB[i * 3 + 2] - z; cand.push([ex * ex + ey * ey + ez * ez, i]); }
+      }
+    }
+    const acc = new Map();
+    for (let q = 0; q < 4; q++) acc.set(siJ.getComponent(j, q), (acc.get(siJ.getComponent(j, q)) || 0)); // keep slots
+    cand.sort((a, b) => a[0] - b[0]);
+    const near = cand.slice(0, 6).filter(c => Math.sqrt(c[0]) < maxD);
+    if (!near.length) { for (let q = 0; q < 4; q++) { I[j * 4 + q] = siJ.getComponent(j, q); W[j * 4 + q] = swJ.getComponent(j, q); } continue; }
+    const m = new Map(); let tw = 0;
+    for (const [d2, i] of near) { const w = 1 / (Math.sqrt(d2) + cs * 0.1); tw += w; for (let q = 0; q < 4; q++) { const b = siB.getComponent(i, q), bw = swB.getComponent(i, q); if (bw > 0) m.set(b, (m.get(b) || 0) + w * bw); } }
+    // sleeveless jersey: the arm bones may only carry 25% (the cap rides the clavicle), the rest goes to the shoulder bone
+    if (!/[?&]jfit=2/.test(location.search)) for (const [b, w] of [...m.entries()]) { const sh = armToShoulder[b]; if (sh != null && w > 0) { m.set(b, w * 0.25); m.set(sh, (m.get(sh) || 0) + w * 0.75); } }
+    const top = [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4); const s = top.reduce((a, e) => a + e[1], 0) || 1;
+    for (let q = 0; q < 4; q++) { I[j * 4 + q] = top[q] ? top[q][0] : 0; W[j * 4 + q] = top[q] ? top[q][1] / s : 0; }
+    moved++;
+  }
+  for (let j = 0; j < nJ; j++) for (let q = 0; q < 4; q++) { siJ.setComponent(j, q, I[j * 4 + q]); swJ.setComponent(j, q, W[j * 4 + q]); }
+  siJ.needsUpdate = true; swJ.needsUpdate = true;
+  gJ.userData.fit = { moved, n: nJ };
+  if (typeof window !== 'undefined') window.__jerseyFit = gJ.userData.fit;
+}
+// v3w: the jersey's armhole/collar boundary was a sawtooth (faces cut from the body mesh) — straighten the open edge loops
+// once at load: weld by position, find edges used by one triangle, Laplacian-smooth those boundary vertices along the loop.
+function smoothJerseyEdge(model) {
+  let jer = null; model.traverse(o => { if (o.isSkinnedMesh && o.name === 'RR_Jersey') jer = o; });
+  if (!jer || jer.geometry.userData.edgeSmoothed) return;
+  const g = jer.geometry, P = g.attributes.position, n = P.count, idx = g.index ? g.index.array : null; if (!idx) return;
+  const kOf = i => Math.round(P.getX(i) * 1e4) + ',' + Math.round(P.getY(i) * 1e4) + ',' + Math.round(P.getZ(i) * 1e4);
+  const wid = new Int32Array(n), keys = new Map(); let nw = 0;
+  for (let i = 0; i < n; i++) { const k = kOf(i); let w = keys.get(k); if (w == null) keys.set(k, w = nw++); wid[i] = w; }
+  const ec = new Map(), ek = (a, b) => a < b ? a * 1e6 + b : b * 1e6 + a;
+  for (let t = 0; t < idx.length; t += 3) for (let e = 0; e < 3; e++) { const a = wid[idx[t + e]], b = wid[idx[t + (e + 1) % 3]]; if (a !== b) { const k = ek(a, b); ec.set(k, (ec.get(k) || 0) + 1); } }
+  const nb = new Map();
+  for (const [k, c] of ec) if (c === 1) { const a = Math.floor(k / 1e6), b = k % 1e6; (nb.get(a) || nb.set(a, []).get(a)).push(b); (nb.get(b) || nb.set(b, []).get(b)).push(a); }
+  const pos = new Float32Array(nw * 3), members = Array.from({ length: nw }, () => []);
+  for (let i = 0; i < n; i++) { const w = wid[i]; members[w].push(i); pos[w * 3] = P.getX(i); pos[w * 3 + 1] = P.getY(i); pos[w * 3 + 2] = P.getZ(i); }
+  let moved = 0;
+  for (let it = 0; it < 4; it++) {
+    const nxt = new Map();
+    for (const [w, ns] of nb) { if (ns.length !== 2) continue; const a = ns[0], b = ns[1];
+      nxt.set(w, [0, 1, 2].map(c => pos[w * 3 + c] * 0.5 + (pos[a * 3 + c] + pos[b * 3 + c]) * 0.25)); }
+    for (const [w, v] of nxt) { pos[w * 3] = v[0]; pos[w * 3 + 1] = v[1]; pos[w * 3 + 2] = v[2]; }
+  }
+  for (const [w, ns] of nb) { if (ns.length !== 2) continue; for (const i of members[w]) { P.setXYZ(i, pos[w * 3], pos[w * 3 + 1], pos[w * 3 + 2]); moved++; } }
+  P.needsUpdate = true; g.userData.edgeSmoothed = moved;
+  if (typeof window !== 'undefined') window.__jerseyEdge = { boundary: nb.size, moved };
+}
+// v3w: armhole spikes — neighbouring jersey verts carried very different arm weights (sawtooth), so with the arms overhead
+// the rim tore into spikes. Diffuse the skin weights over the welded mesh around the shoulders so adjacent verts move together.
+function smoothJerseyWeights(model) {
+  let jer = null; model.traverse(o => { if (o.isSkinnedMesh && o.name === 'RR_Jersey') jer = o; });
+  if (!jer || jer.geometry.userData.wSmoothed) return;
+  const g = jer.geometry, P = g.attributes.position, n = P.count, idx = g.index ? g.index.array : null; if (!idx) return;
+  const SI = g.attributes.skinIndex, SW = g.attributes.skinWeight, bones = jer.skeleton.bones;
+  const armish = new Set(); bones.forEach((b, i) => { if (/(Shoulder|Arm|ForeArm)$/.test(b.name.replace(/^mixamorig:?/, ''))) armish.add(i); });
+  const kOf = i => Math.round(P.getX(i) * 1e4) + ',' + Math.round(P.getY(i) * 1e4) + ',' + Math.round(P.getZ(i) * 1e4);
+  const wid = new Int32Array(n), keys = new Map(); let nw = 0;
+  for (let i = 0; i < n; i++) { const k = kOf(i); let w = keys.get(k); if (w == null) keys.set(k, w = nw++); wid[i] = w; }
+  const adj = Array.from({ length: nw }, () => new Set());
+  for (let t = 0; t < idx.length; t += 3) for (let e = 0; e < 3; e++) { const a = wid[idx[t + e]], b = wid[idx[t + (e + 1) % 3]]; if (a !== b) { adj[a].add(b); adj[b].add(a); } }
+  let W = Array.from({ length: nw }, () => null), first = new Int32Array(nw).fill(-1);
+  for (let i = 0; i < n; i++) { const w = wid[i]; if (first[w] >= 0) continue; first[w] = i; const m = new Map(); for (let q = 0; q < 4; q++) { const bw = SW.getComponent(i, q); if (bw > 0) m.set(SI.getComponent(i, q), (m.get(SI.getComponent(i, q)) || 0) + bw); } W[w] = m; }
+  // region: verts with any shoulder/arm weight, grown by one ring
+  const touch = w => { for (const b of W[w].keys()) if (armish.has(b)) return true; return false; };
+  const reg = new Set(); for (let w = 0; w < nw; w++) if (touch(w)) { reg.add(w); for (const o of adj[w]) reg.add(o); }
+  for (let it = 0; it < 8; it++) {
+    const nx = new Map();
+    for (const w of reg) { const m = new Map(); for (const [b, v] of W[w]) m.set(b, v * 0.5); const k = 0.5 / Math.max(1, adj[w].size);
+      for (const o of adj[w]) for (const [b, v] of W[o]) m.set(b, (m.get(b) || 0) + v * k); nx.set(w, m); }
+    for (const [w, m] of nx) W[w] = m;
+  }
+  let moved = 0;
+  for (let i = 0; i < n; i++) { const w = wid[i]; if (!reg.has(w)) continue;
+    const top = [...W[w].entries()].sort((a, b) => b[1] - a[1]).slice(0, 4), s = top.reduce((a, e) => a + e[1], 0) || 1;
+    for (let q = 0; q < 4; q++) { SI.setComponent(i, q, top[q] ? top[q][0] : 0); SW.setComponent(i, q, top[q] ? top[q][1] / s : 0); } moved++; }
+  SI.needsUpdate = true; SW.needsUpdate = true; g.userData.wSmoothed = moved;
+  if (typeof window !== 'undefined') window.__jerseyW = { region: reg.size, moved };
+}
 function dressPlayer(model, team, pd) {
+  if (typeof location !== "undefined" && /[?&]jws=1/.test(location.search)) try { smoothJerseyWeights(model); } catch (e) { console.warn('jerseyW', e); }
+  if (typeof location !== 'undefined' && /[?&]jedge=1/.test(location.search)) try { smoothJerseyEdge(model); } catch (e) { console.warn('jerseyEdge', e); }
+  if (typeof location !== 'undefined' && /[?&]jfit=[12]/.test(location.search)) try { fitJersey(model); } catch (e) { console.warn('fitJersey', e); }
   const T = TEAMS[team];
   const hairKey = HAIR_REMAP[pd.hair] || pd.hair;
   const wantHair = new Set(HAIR_MESH[hairKey] || HAIR_MESH.fade);
@@ -1684,6 +1845,17 @@ class Player {
     // hooper23: cache bind-pose arm locals before the mixer writes a retargeted clip.
     // standArms / swingLocoArms restore these so aimBone starts from a coherent A-pose,
     // not from the Mixamo idle that folds both arms through the torso.
+    // v4a PERF: while posing (IK/foot-lock/arm passes call model.updateMatrixWorld(true) ~6-10x per player per frame) the 40
+    // finger bones and the 22 meshes are skipped; render() refreshes them once per frame. getWorldPosition() is unaffected.
+    this.model.traverse(o => { if (o === this.model) return; if (o.isMesh) { // v4a: meshes only — skipping finger-bone subtrees left the dunk hand IK reading stale palms (0.7 m hand pop at takeoff from 6.5 m)
+      const um = o.updateMatrixWorld; o.updateMatrixWorld = function (f) { if (POSE_SKIP.on) return; return um.call(this, f); }; } });
+    // v4a PERF: the 11 visible skinned meshes each had their own Skeleton (11× bone-matrix updates + 11 bone-texture uploads
+    // per player per frame). Meshes bound to the same bones with the same inverse bind matrices now share one Skeleton.
+    { const reps = []; let nShared = 0;
+      const same = (a, b) => { if (a.bones.length !== b.bones.length) return false; for (let i = 0; i < a.bones.length; i++) { if (a.bones[i] !== b.bones[i]) return false; const x = a.boneInverses[i].elements, y = b.boneInverses[i].elements; for (let j = 0; j < 16; j++) if (Math.abs(x[j] - y[j]) > 1e-4) return false; } return true; };
+      this.model.traverse(o => { if (!o.isSkinnedMesh || !o.skeleton) return; if (LITE && /RR_(Teeth|Lashes)$/.test(o.name)) o.visible = false; // v4a: sub-pixel on a phone at game distance
+        const r = reps.find(s => s === o.skeleton || same(s, o.skeleton)); if (!r) { reps.push(o.skeleton); return; } if (r !== o.skeleton) { o.bind(r, o.bindMatrix); nShared++; } });
+      this._skShared = nShared; this._skN = reps.length; }
     this._armBind = {};
     for (const k of ['rArm','rFore','rHand','lArm','lFore','lHand']) {
       if (this.bones[k]) this._armBind[k] = this.bones[k].quaternion.clone();
@@ -1749,6 +1921,7 @@ class Player {
   fwd(out) { return out.set(Math.sin(this.face), 0, Math.cos(this.face)); }
 }
 const up = V3(0, 1, 0);
+const POSE_SKIP = { on: false };
 const _crAx = V3(), _crQ1 = new THREE.Quaternion(), _crQ2 = new THREE.Quaternion(), _crQ3 = new THREE.Quaternion();
 function aimBone(bone, child, dir, w) {
   if (w < 0.01 || !bone || !child || !bone.parent) return;
@@ -1794,8 +1967,10 @@ function fixElbowPole(p, side, w) {
   A[0].quaternion.copy(_q3);
   A[0].updateMatrixWorld(true);
 }
-function ikArm(p, side, target, w) {
+const _ikT = new THREE.Vector3();
+function ikArm(p, side, target0, w) {
   if (w < 0.02) return;
+  const target = _ikT.copy(target0); // v3y: callers pass the shared scratch _d1 as target; the old code overwrote it (the forearm then aimed at ~world origin)
   const A = side < 0 ? [p.bones.rArm, p.bones.rFore, p.bones.rHand] : [p.bones.lArm, p.bones.lFore, p.bones.lHand];
   if (!A[0] || !A[1] || !A[2]) return;
   A[0].updateMatrixWorld(true);
@@ -1813,6 +1988,73 @@ function ikArm(p, side, target, w) {
   aimBone(A[1], A[2], _d2, w);
   A[2].updateMatrixWorld(true);
 }
+// v3z: anatomical two-bone arm IK. The elbow bends ONLY about its measured hinge axis (0..150 deg, never hyperextended), the forearm keeps
+// its (clamped <=75 deg) pronation twist, bone lengths never stretch (reach is clamped short of straight), the shoulder->wrist line aims
+// at the target and the elbow swivels toward a pole (out / down / slightly back), then the hand is limited (wrist <=50, twist <=20).
+const IK_HINGE = { r: V3(-0.90, 0.43, 0).normalize(), l: V3(-0.97, -0.26, 0).normalize() };
+const _k2S = V3(), _k2E = V3(), _k2W = V3(), _k2T = V3(), _k2c = V3(), _k2a = V3(), _k2d = V3(), _k2p = V3(), _k2u = V3(), _k2x = V3();
+const _k2q = new THREE.Quaternion(), _k2qt = new THREE.Quaternion(), _k2qh = new THREE.Quaternion(), _k2qb = new THREE.Quaternion();
+function _k2child(b, re) { if (!b) return null; if (!b._k2c) b._k2c = {}; if (b._k2c[re] === undefined) b._k2c[re] = b.children.find(o => re.test(o.name)) || null; return b._k2c[re]; }
+// swing/twist split of q about unit axis ax; returns twist angle (rad) and leaves the twist quaternion in qt
+function _k2twist(q, ax, qt) { const d = ax.x * q.x + ax.y * q.y + ax.z * q.z; qt.set(ax.x * d, ax.y * d, ax.z * d, q.w); if (qt.lengthSq() < 1e-12) { qt.identity(); return 0; } qt.normalize();
+  let a = 2 * Math.atan2(Math.hypot(qt.x, qt.y, qt.z), qt.w); if (a > Math.PI) a -= 2 * Math.PI; if (qt.x * ax.x + qt.y * ax.y + qt.z * ax.z < 0) a = -a; return a; }
+function _k2set(bone, qNew, w) { if (bone.quaternion.dot(qNew) < 0) { qNew.x = -qNew.x; qNew.y = -qNew.y; qNew.z = -qNew.z; qNew.w = -qNew.w; } bone.quaternion.slerp(qNew, w); bone.updateMatrixWorld(true); }
+function ikArm2(p, side, target0, w, pole) {
+  if (w < 0.02) return;
+  const k = side < 0 ? 'r' : 'l', A = p.bones[k + 'Arm'], F = p.bones[k + 'Fore'], H = p.bones[k + 'Hand'], B = p._armBind;
+  if (!A || !F || !H || !B || !B[k + 'Fore'] || !A.parent) return;
+  const T = _k2T.copy(target0);
+  A.updateMatrixWorld(true); A.getWorldPosition(_k2S); F.getWorldPosition(_k2E); H.getWorldPosition(_k2W);
+  const L1 = _k2E.distanceTo(_k2S), L2 = _k2W.distanceTo(_k2E); if (L1 < 1e-3 || L2 < 1e-3) return;
+  const d0 = T.distanceTo(_k2S), d = clamp(d0, Math.abs(L1 - L2) + 0.03, 0.985 * (L1 + L2));
+  _k2short.subVectors(T, _k2S).multiplyScalar(d0 > d ? 1 - d / d0 : 0); // reach deficit (the body is moved instead of stretching the arm)
+  const flex = clamp(Math.PI - Math.acos(clamp((L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2), -1, 1)), 0.12, 150 * Math.PI / 180);
+  // forearm local = bind * hinge(flex) * twist(kept, clamped)
+  const c = _k2c.copy(H.position).normalize(), a = _k2a.copy(IK_HINGE[k]); a.addScaledVector(c, -a.dot(c)).normalize();
+  const bF = B[k + 'Fore']; _k2q.copy(bF).invert().multiply(F.quaternion);
+  const tw = clamp(_k2twist(_k2q, c, _k2qt), -75 * Math.PI / 180, 75 * Math.PI / 180);
+  _k2qt.setFromAxisAngle(c, tw); _k2qh.setFromAxisAngle(a, flex).multiply(_k2qt); _k2q.copy(bF).multiply(_k2qh);
+  _k2set(F, _k2q, w);
+  // aim shoulder->wrist at the (reach-clamped) target
+  _k2d.subVectors(T, _k2S); if (_k2d.lengthSq() < 1e-8) return; _k2d.normalize();
+  aimBone(A, H, _k2d, w);
+  // swivel the elbow about the shoulder->wrist axis toward the pole direction
+  if (pole) { A.getWorldPosition(_k2S); F.getWorldPosition(_k2E); H.getWorldPosition(_k2W);
+    _k2d.subVectors(_k2W, _k2S); if (_k2d.lengthSq() > 1e-8) { _k2d.normalize();
+      _k2u.subVectors(_k2E, _k2S); _k2u.addScaledVector(_k2d, -_k2u.dot(_k2d)); _k2p.copy(pole); _k2p.addScaledVector(_k2d, -_k2p.dot(_k2d));
+      if (_k2u.lengthSq() > 1e-8 && _k2p.lengthSq() > 1e-8) { _k2u.normalize(); _k2p.normalize();
+        const ang = Math.atan2(_k2x.crossVectors(_k2u, _k2p).dot(_k2d), clamp(_k2u.dot(_k2p), -1, 1));
+        _k2q.setFromAxisAngle(_k2d, ang * w); A.getWorldQuaternion(_k2qb); _k2q.multiply(_k2qb); A.parent.getWorldQuaternion(_k2qt); _k2qt.invert().multiply(_k2q);
+        if (A.quaternion.dot(_k2qt) < 0) { _k2qt.x = -_k2qt.x; _k2qt.y = -_k2qt.y; _k2qt.z = -_k2qt.z; _k2qt.w = -_k2qt.w; }
+        A.quaternion.copy(_k2qt); A.updateMatrixWorld(true); } } }
+}
+// v3z: hand limits after IK. Optional finger direction (world); swing vs the forearm <=wMax deg, twist vs bind <=20 deg.
+function armHand(p, side, fingerDir, w, wMax) {
+  const k = side < 0 ? 'r' : 'l', F = p.bones[k + 'Fore'], H = p.bones[k + 'Hand'], B = p._armBind; if (!F || !H || !B || !B[k + 'Hand']) return;
+  const m = _k2child(H, /Middle1$/); if (!m) return;
+  H.updateMatrixWorld(true); F.getWorldPosition(_k2E); H.getWorldPosition(_k2W); _k2u.subVectors(_k2W, _k2E).normalize();
+  if (fingerDir && w > 0.02) { _k2d.copy(fingerDir).normalize(); const lim = (wMax || 45) * Math.PI / 180, ang = Math.acos(clamp(_k2d.dot(_k2u), -1, 1));
+    if (ang > lim) { _k2x.crossVectors(_k2u, _k2d); if (_k2x.lengthSq() > 1e-10) { _k2x.normalize(); _k2d.copy(_k2u).applyAxisAngle(_k2x, lim); } }
+    aimBone(H, m, _k2d, w); }
+  // clamp wrist swing (vs bind) and twist
+  const c = _k2c.copy(m.position).normalize(), bH = B[k + 'Hand']; _k2q.copy(bH).invert().multiply(H.quaternion);
+  const tw = _k2twist(_k2q, c, _k2qt), sw = _k2qh.copy(_k2q).multiply(_k2qb.copy(_k2qt).invert());
+  let swA = 2 * Math.acos(clamp(Math.abs(sw.w), 0, 1)); const swL = 48 * Math.PI / 180, twL = 18 * Math.PI / 180;
+  if (swA <= swL && Math.abs(tw) <= twL) return;
+  if (sw.w < 0) { sw.x = -sw.x; sw.y = -sw.y; sw.z = -sw.z; sw.w = -sw.w; }
+  if (swA > swL) { _k2x.set(sw.x, sw.y, sw.z); if (_k2x.lengthSq() > 1e-12) { _k2x.normalize(); sw.setFromAxisAngle(_k2x, swL); } }
+  _k2qt.setFromAxisAngle(c, clamp(tw, -twL, twL)); _k2q.copy(bH).multiply(sw).multiply(_k2qt); H.quaternion.copy(_k2q); H.updateMatrixWorld(true);
+}
+// v3z: where the hands go after letting go of the rim (out front / to the side at about chest height, for balance on the fall)
+function dunkBalanceTarget(p, side, out) { const k = side < 0 ? 'r' : 'l', A = p.bones[k + 'Arm']; if (!A) return out.set(0, 0, 0);
+  A.getWorldPosition(out); p.fwd(_f); _r.set(-_f.z, 0, _f.x); return out.addScaledVector(_r, (side < 0 ? 1 : -1) * 0.32).addScaledVector(_f, -0.02).addScaledVector(up, -0.34); }
+// v3z: after touchdown keep easing the arms from the balance pose into whatever owns them now (the take keeps its arms up)
+function dunkArmFade(p, dt) { if (!(p._dkFade > 0)) return; p._dkFade -= dt; if (p.state === 'dunk' || p.y > 0.05) { p._dkFade = 0; return; }
+  const u = clamp(p._dkFade / 0.28, 0, 1), w = u * u * (3 - 2 * u); if (w < 0.02) return;
+  for (const s of [-1, 1]) { if (p.hasBall && s === (p.hand || -1)) continue; dunkBalanceTarget(p, s, _dpV2); ikArm2(p, s, _dpV2, w, dunkPole(p, s, _dpV)); } }
+const _dpV2 = V3();
+function dunkPole(p, side, out) { p.fwd(_f); _r.set(-_f.z, 0, _f.x); return out.copy(_r).multiplyScalar(side < 0 ? 1 : -1).addScaledVector(up, -0.6).addScaledVector(_f, -0.3); }
+const _dpV = V3(), _k2short = V3();
 function swingLocoArms(p, sides, wt) {
   const w = wt == null ? 1 : wt;
   if (w < 0.05) return;
@@ -2256,7 +2498,7 @@ function posePlayer(p, dt) {
   for (const k in P) P[k] = damp(P[k], T[k] || 0, 6, dt);
   p.model.updateMatrixWorld(true);
   p.fwd(_f); _r.set(-_f.z, 0, _f.x); // anatomical right (-X at face=0)
-  const clipSpine0 = ['dribble', 'dribble_l', 'dribble_upper', 'dribble_l_upper', 'mc_dribble', 'mc_dribble_move', 'mc_dribble_back', 'mc_crossover', 'mc_jump_shot', 'mc_layup', 'mc_shoot'].some(n => p.act[n] && p.act[n].getEffectiveWeight() > 0.35);
+  const clipSpine0 = ['dribble', 'dribble_l', 'dribble_upper', 'dribble_l_upper', 'mc_dribble', 'mc_dribble_move', 'mc_dribble_back', 'mc_crossover', 'bb_xo', 'bb_xo_l', 'mc_jump_shot', 'bb_jump', 'bb_jump_l', 'bb_lay', 'bb_lay_l', 'bb_dunk', 'bb_dunk_l', 'mc_layup', 'mc_shoot'].some(n => p.act[n] && p.act[n].getEffectiveWeight() > 0.35);
   const lean = P.def * 0.16 + (clipSpine0 ? 0 : P.dribble * 0.22) + P.cut * 0.10 + P.ready * 0.06 - P.shoot * 0.05 + P.miss * 0.12 + (p.bodyLeanX || 0) * 0.22;
   if (!clipSpine0 && Math.abs(lean) > 0.01) { b.spine.rotateX(lean * 0.6); b.spine2.rotateX(lean * 0.4); b.spine.updateMatrixWorld(true); }
   // v2 graded crossover reaction pose: weight + hips + shoulders shift toward the fake (whole-body roll from the planted
@@ -2326,20 +2568,33 @@ function posePlayer(p, dt) {
   // Lower dribble / defensive stance (Harden / on-ball D hips). Don't fight the gather squat.
   if (p.state !== 'shoot' && p.state !== 'dunk' && p.state !== 'oop') {
     const hangDrop = (p.move && (p.move.type === 'crossover' || p.move.type === 'hesi') && p.move.t < p.move.D * 0.45) ? 0.05 : 0;
-    const settle = clamp((p.settleT || 0) / 0.22, 0, 1);
     const start = clamp((p.startT || 0) / 0.18, 0, 1);
     const feel = p.feel || makeFeel(p.pd);
     const sp0 = Math.hypot(p.vel.x, p.vel.z);
-    const idleDrop = (sp0 < 0.45 && P.dribble < 0.08 && p.state === 'move') ? 0.028 * feel.idleSway : 0;
-    const plantDip = p.planted ? (0.11 + (p.cutSharp || 0) * 0.07) : 0;
+    // p5 keeps planted+settleT the whole time speed is low; don't stack those dips on a face-up stance.
+    const movingPlant = sp0 > 0.50;
+    const plantDip = (p.planted && movingPlant) ? (0.11 + (p.cutSharp || 0) * 0.07) : 0;
+    const settle = movingPlant ? clamp((p.settleT || 0) / 0.22, 0, 1) : 0;
     const bpDip = p.backpedaling ? 0.08 : 0;
-    const landDip = clamp((p.landT || 0) / 0.34, 0, 1) * 0.16;
-    // v2: the 11 cm dribble drop applied at every speed (squat-running with the ball, knee ~55° at contact). Low handle
-    // only standing/walking or sizing up a close defender; jog/run with the ball stays upright and athletic.
-    const _dh = (p.hasBall && ball.owner === p) ? (() => { let nd = 9; for (const q of players) if (q.team !== p.team) nd = Math.min(nd, Math.hypot(q.pos.x - p.pos.x, q.pos.z - p.pos.z)); return nd; })() : 9;
-    const dribLow = Math.max(1 - clamp((sp0 - 1.1) / 2.2, 0, 1), _dh < 2.2 ? 0.55 : 0);
-    const drop = P.dribble * (0.025 + 0.085 * dribLow) * feel.dribbleH + P.def * 0.145 + P.cut * 0.06 + P.ready * 0.04 + P.reb * 0.08 + P.miss * (p._missKind === 'letdown' ? 0.16 : 0.12) + plantDip + bpDip + landDip + hangDrop + settle * 0.07 + start * 0.04 + idleDrop + (p._xoDrop || 0);
+    const landDip = (p._landDur && (p.landT || 0) > 0)
+      ? (() => { const u = 1 - p.landT / p._landDur, s = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); }; return 0.17 * (u < 0.38 ? s(u / 0.38) : 1 - s((u - 0.38) / 0.62)); })() // v3z dunk landing: compress ~0.11 s, recover ~0.19 s
+      : clamp((p.landT || 0) / 0.34, 0, 1) * 0.16;
+    if (p._landDur && (p.landT || 0) <= 0) p._landDur = 0;
+    // v3r D-STANCE: on-ball D gets a real NBA stance (~20 cm hips, wide base, bent knees). Help-side is a
+    // milder bend (~9 cm). Sprint/recover above 2.5 m/s eases to an upright run. Dribble/offense stay as v3q.
+    const possTeam = (typeof ball !== 'undefined' && ball && ball.owner) ? ball.owner.team : (typeof game !== 'undefined' ? game.poss : p.team);
+    const isDef = !p.hasBall && p.state === 'move' && p.team !== possTeam;
+    const helpW = isDef ? (1 - clamp(P.def, 0, 1)) : 0;
+    const defRunUp = (p.sliding || p.backpedaling) ? 0 : clamp((sp0 - 2.5) / 1.2, 0, 1);
+    const defDrop = (P.def * 0.20 + helpW * 0.09) * (1 - defRunUp);
+    const idleDrop = (sp0 < 0.45 && P.dribble < 0.08 && p.state === 'move' && !isDef) ? 0.028 * feel.idleSway : 0;
+    const drop = P.dribble * 0.025 * Math.min(feel.dribbleH, 1.15) + defDrop + (movingPlant ? P.cut * 0.06 : 0) + P.ready * 0.04 + P.reb * 0.08 + P.miss * (p._missKind === 'letdown' ? 0.16 : 0.12) + plantDip + bpDip + landDip + hangDrop + settle * 0.07 + start * 0.04 + idleDrop + (p._xoDrop || 0);
     p.pivot.position.y = damp(p.pivot.position.y, -drop, 8, dt);
+    const dLean = (P.def * 0.04 + helpW * 0.08) * (1 - defRunUp);
+    if (dLean > 0.01) {
+      if (b.spine) b.spine.rotateX(dLean * 0.6);
+      if (b.spine2) b.spine2.rotateX(dLean * 0.4);
+    }
   }
   const hs = p.hand; // -1 right, +1 left
   const armSet = (side, upper, fore, w) => {
@@ -2355,8 +2610,16 @@ function posePlayer(p, dt) {
     const sp0s = Math.hypot(p.vel.x, p.vel.z);
     // Narrow the stance from a walk on up so the gait isn't a splayed crab at any speed.
     const runNarrow = (p.sliding || p.backpedaling) ? 1 : clamp(1 - (sp0s - 0.70) / 1.05, 0, 1);
-    const squat = (P.def * 0.22 + P.dribble * 0.12 + P.cut * 0.10 + P.ready * 0.06 + P.reb * 0.16 + P.miss * 0.20 + bpW) * runNarrow;
-    const wide = (P.def * 0.16 + P.dribble * 0.06 + P.cut * 0.06 + P.ready * 0.04 + P.reb * 0.20 + bpW * 0.7) * runNarrow;
+    const movingPlantS = sp0s > 0.50;
+    const possTeamS = (typeof ball !== 'undefined' && ball && ball.owner) ? ball.owner.team : (typeof game !== 'undefined' ? game.poss : p.team);
+    const isDefS = !p.hasBall && p.state === 'move' && p.team !== possTeamS;
+    const helpWS = isDefS ? (1 - clamp(P.def, 0, 1)) : 0;
+    const defRunUpS = (p.sliding || p.backpedaling) ? 0 : clamp((sp0s - 2.5) / 1.2, 0, 1);
+    // v3r: on-ball squat/wide for a real D stance; help milder; upright above ~2.5 m/s. Offense terms stay v3q.
+    const defSquat = (P.def * 0.16 + helpWS * 0.08) * (1 - defRunUpS);
+    const defWide = (P.def * 0.20 + helpWS * 0.10) * (1 - defRunUpS);
+    const squat = defSquat + (P.dribble * 0.04 + (movingPlantS ? P.cut * 0.10 : 0) + P.ready * 0.06 + P.reb * 0.16 + P.miss * 0.20 + bpW) * runNarrow;
+    const wide = defWide + (P.dribble * 0.03 + (movingPlantS ? P.cut * 0.06 : 0) + P.ready * 0.04 + P.reb * 0.20 + bpW * 0.7) * runNarrow;
     if (squat > 0.02 || wide > 0.02) {
       if (b.rUp) b.rUp.rotateZ(-wide - squat * 0.35);
       if (b.lUp) b.lUp.rotateZ(wide + squat * 0.35);
@@ -2416,7 +2679,7 @@ function posePlayer(p, dt) {
     const lead = p.turnLead || 0;
     const hp = p.hipPivot || 0;
     const busyShot = p.state === 'shoot' || p.state === 'dunk' || p.state === 'oop';
-    const clipSpine = ['dribble', 'dribble_l', 'dribble_upper', 'dribble_l_upper', 'mc_dribble', 'mc_dribble_move', 'mc_dribble_back', 'mc_crossover', 'mc_jump_shot', 'mc_layup'].some(n => p.act[n] && p.act[n].getEffectiveWeight() > 0.35);
+    const clipSpine = ['dribble', 'dribble_l', 'dribble_upper', 'dribble_l_upper', 'mc_dribble', 'mc_dribble_move', 'mc_dribble_back', 'mc_crossover', 'bb_xo', 'bb_xo_l', 'mc_jump_shot', 'bb_jump', 'bb_jump_l', 'bb_lay', 'bb_lay_l', 'bb_dunk', 'bb_dunk_l', 'mc_layup'].some(n => p.act[n] && p.act[n].getEffectiveWeight() > 0.35);
     if (!busyShot) {
       if (b.hips) { b.hips.rotateY(-counter + hp); b.hips.rotateZ(feelB.asym * 0.10 + Math.sin(simTime * 0.7) * 0.025 * feelB.idleSway); }
       if (!clipSpine) {
@@ -2457,10 +2720,11 @@ function posePlayer(p, dt) {
   // One owner per arm chain. Clips write arms first (mixer); procedural pose only runs
   // when that owner is a pose, never as a second pass over a live clip.
   const clipW = n => (p.act[n] ? (p.act[n].getEffectiveWeight() || 0) : 0);
-  const clipDrib = clipW('dribble') + clipW('dribble_l') + clipW('dribble_upper') + clipW('dribble_l_upper') > 0.35;
+  const clipDrib = clipW('dribble') + clipW('dribble_l') + clipW('dribble_upper') + clipW('dribble_l_upper') + clipW('bb_xo') + clipW('bb_xo_l') > 0.35; // v3t: Rohr crossover hands over to the dribble clip (no procedural snap)
   const clipSlide = clipW('slide_l') + clipW('slide_r') + clipW('mc_def_slide') + clipW('mc_def_slide_vid') + clipW('mc_def_ready') + clipW('mc_walk_back') > 0.35;
   const clipShot = clipW('mc_jump_shot') + clipW('mc_layup') + clipW('mc_shoot') + clipW('mc_jump_2foot') > 0.35;
-  const clipXoMc = clipW('mc_crossover') > 0.35;
+  const bbShotClip = clipW('bb_jump') + clipW('bb_jump_l') + clipW('bb_lay') + clipW('bb_lay_l') > 0.35; // v3u: Rohr shot owns arms + legs
+  const clipXoMc = clipW('mc_crossover') + clipW('bb_xo') + clipW('bb_xo_l') > 0.35; // v3t: Rohr crossover owns the arms
   // hooper23: Mixamo idle/walk and all CMU loco were retargeted from a T-pose bind onto
   // this A-pose/axis-mismatched rig (LOCAL copy, no rest-offset). Idle put a hand through
   // the back; jog raised both elbows to a chicken-wing. Do not treat those clips as
@@ -2621,7 +2885,7 @@ function posePlayer(p, dt) {
   // Layups/floaters can still defer to mocap when the clip is driving.
   // hooper36: a layup clip that is fading out after the landing keeps the arms (mixer crossfade) — no switch to the
   // procedural layup pose at clip weight 0.35 (layup>land arm pop).
-  if (armOwner === 'shoot' && (!(clipShot || (shotHeld && clipW('mc_layup') > 0.02)) || !(p.sd && (p.sd.kind === 'layup' || p.sd.kind === 'floater')))) {
+  if (armOwner === 'shoot' && !bbShotClip && (!(clipShot || (shotHeld && clipW('mc_layup') > 0.02)) || !(p.sd && (p.sd.kind === 'layup' || p.sd.kind === 'floater')))) {
     // hooper36: the shot pose blends over the loco/stand arms while its weight ramps (gather) or eases out (landing);
     // resetting to the bind pose under a low weight was the run→gather arm pop.
     if (P.shoot < 0.97 && p.state === 'shoot') { /* ramp-in: blend from the clip arms (dribble/loco) already on the bones */ }
@@ -2746,7 +3010,7 @@ function posePlayer(p, dt) {
     const g = ph === 'gather' ? clamp(p.st / Math.max(0.2, gatherT), 0, 1) : 1;
     const uFly = (ph === 'fly' || ph === 'hang' || ph === 'slam') ? 1 : (ph === 'gather' ? g : (ph === 'drop' ? 0.35 : 0));
     const two = !!(p.sd && p.sd.twoHand);
-    const clipDunk = clipW('mc_dunk_tomahawk') + clipW('mc_dunk_windmill') + clipW('mc_dunk_360') + clipW('mc_dunk_twohand') > 0.35;
+    const clipDunk = (p.sd && p.sd.bb && p._bbDunkOn) || clipW('mc_dunk_tomahawk') + clipW('mc_dunk_windmill') + clipW('mc_dunk_360') + clipW('mc_dunk_twohand') + clipW('bb_dunk') + clipW('bb_dunk_l') > 0.35;
     // Gather footwork: two-foot power, or one-foot takeoff for one-hand dunks.
     // Skip when a video-mocap dunk clip is driving the body (rim IK still runs below).
     if (!clipDunk) {
@@ -2784,7 +3048,41 @@ function posePlayer(p, dt) {
     }
     } // end !clipDunk procedural gather/arms
     // Ball attach / rim reach stays even when mocap drives the body.
-    if (p.state === 'dunk' && p.sd && (ph === 'fly' || ph === 'hang' || ph === 'slam')) {
+    if (p.state === 'dunk' && p.sd && p.sd.bb && (ph === 'fly' || ph === 'hang' || ph === 'slam' || ph === 'drop')) {
+      // v3y: rim-aware path for the dunking wrist(s), in rim-relative polar coords (rho = distance from the hoop centre along the
+      // player's side, yRel = height above the (flexed) rim plane): rise OUTSIDE the ring, crest above it, slide in over the
+      // ring, then (after the ball is released down the cylinder) settle ON TOP of the front rim with the wrist outside the ring
+      // and the forearm out front; on the drop the hand slides off the outside of the rim. All eased (smoothstep), no snaps.
+      const H = HOOP[p.team], sd = p.sd, ss = x => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
+      const ox = p.pos.x - H.x, oz = p.pos.z - H.z, ol = Math.hypot(ox, oz) || 1, ux = ox / ol, uz = oz / ol;
+      const uF = (p.st - (sd.fly0 || 0)) / Math.max(0.2, sd.flyT || 0.5);
+      const hp = hoopParts[p.team]; let fdy = 0;
+      if (hp && hp.rimG) { hp.rimG.updateMatrixWorld(true); _d2.set(ux * RIM_R, 0, uz * RIM_R).applyMatrix4(hp.rimG.matrixWorld); fdy = _d2.y - RIM_Y; } // flexed front-rim height
+      const lat0 = two ? 0.11 : 0;
+      const ringR = lat => Math.sqrt(Math.max(0.0, RIM_R * RIM_R - lat * lat));
+      let w, rho, yRel, kg = 0;
+      const gripRho = ringR(lat0) + 0.095;
+      if (ph === 'fly') { w = ss((uF - 0.05) / 0.70); rho = lerp(0.62, 0.06, ss((uF - 0.70) / 0.40)); yRel = lerp(0.10, 0.22, ss(uF / 0.70)); }
+      else if (ph === 'drop') { if (sd._dropT0 == null) { sd._dropT0 = p.st; sd._yD0 = p.y; }
+        const td = p.st - sd._dropT0; w = 1; kg = 1; sd._dq = ss((td - 0.04) / 0.30); rho = Math.max(gripRho + 0.12 * ss(td / 0.10), ol - 0.06); yRel = 0.05 - (sd._yD0 - p.y); } // v3z: let go — blended below toward the balance pose
+      else { const tq = (p.st - (sd.st0 || p.st)) / 0.20, q = ss(tq / 0.70); w = 1; kg = ss(tq); rho = lerp(0.06, gripRho, q); yRel = lerp(0.22, 0.05, ss((tq - 0.55) / 0.45)); }
+      for (const hand of two ? [hs, -hs] : [hs]) {
+        _d1.set(H.x + ux * rho, RIM_Y + yRel + fdy * kg, H.z + uz * rho);
+        if (two) _d1.addScaledVector(sideV(hand, _sv), lat0);
+        if (ph === 'drop') { dunkBalanceTarget(p, hand, _v3); _d1.lerp(_v3, sd._dq || 0); }
+        const wh = hand === hs ? w : w * 0.9;
+        ikArm2(p, hand, _d1, wh, dunkPole(p, hand, _dpV));
+        if (hand === hs) { if (!p._ikShort) p._ikShort = V3(); if (ph === 'drop' || (ph === 'fly' && uF < 0.45)) p._ikShort.set(0, 0, 0); else p._ikShort.copy(_k2short).multiplyScalar(wh); }
+        // v3z: on the rim the palm sits on top of the front rim with the fingers hooked over it (pointing in and down)
+        if (kg > 0.01 && ph !== 'drop') armHand(p, hand, _d2.set(-ux, -0.55, -uz), wh * kg, 45); else armHand(p, hand, null, 0, 45);
+      }
+      // v3z: one-hand dunks — the free arm goes up and OUT on its own side for balance (the mocap off-arm crossed over the face)
+      if (!two) { const oh = -hs, k = oh < 0 ? 'r' : 'l', Ab = p.bones[k + 'Arm'];
+        if (Ab) { Ab.getWorldPosition(_v3); p.fwd(_f); _r.set(-_f.z, 0, _f.x);
+          _d1.copy(_v3).addScaledVector(sideV(oh, _sv), 0.34).addScaledVector(up, ph === 'drop' ? 0.05 : 0.22).addScaledVector(_f, 0.22);
+          if (ph === 'drop') { dunkBalanceTarget(p, oh, _v3); _d1.lerp(_v3, sd._dq || 0); }
+          ikArm2(p, oh, _d1, ph === 'drop' ? 1 : w * 0.85, dunkPole(p, oh, _dpV)); armHand(p, oh, null, 0, 45); } }
+    } else if (p.state === 'dunk' && p.sd && (ph === 'fly' || ph === 'hang' || ph === 'slam')) {
       const H = HOOP[p.team];
       const w = ph === 'gather' ? 0.35 : (ph === 'fly' ? clamp((p.st - (p.sd.fly0 || 0)) / 0.18, 0.45, 1) : 1);
       _d1.set(H.x, RIM_Y + 0.04, H.z);
@@ -2885,8 +3183,10 @@ function posePlayer(p, dt) {
   }
   // Mocap clips already have natural arm motion. Do not overwrite them with
   // procedural IK or a per-frame clearance snap — that was the "weird, not natural" look.
-  const mocapArms = !!(clipLocoArms || (clipShot && (p.sd && (p.sd.kind === 'layup' || p.sd.kind === 'floater'))) || clipXoMc
-    || (armOwner === 'dunk' && (clipW('mc_dunk_tomahawk')+clipW('mc_dunk_windmill')+clipW('mc_dunk_360')+clipW('mc_dunk_twohand')) > 0.35));
+  // v3s: retargeted mocap run/sprint arms play through (procedural swing only below a jog / on other owners).
+  const mxLocoArms = MX2.loco && armOwner === 'loco' && !p.hasBall && (clipW('run') + clipW('sprint')) > 0.55 && (p.y || 0) < 0.14;
+  const mocapArms = !!(clipLocoArms || mxLocoArms || bbShotClip || (clipShot && (p.sd && (p.sd.kind === 'layup' || p.sd.kind === 'floater'))) || clipXoMc
+    || (armOwner === 'dunk' && (clipW('mc_dunk_tomahawk')+clipW('mc_dunk_windmill')+clipW('mc_dunk_360')+clipW('mc_dunk_twohand')+clipW('bb_dunk')+clipW('bb_dunk_l')) > 0.35));
   const holdingBall = !!(p.hasBall && (p.pivotOn || !p.liveDribble || (typeof game !== 'undefined' && (game.state === 'ft' || game.state === 'inbound')) || p.state === 'shoot' || p.state === 'dunk' || p.state === 'oop'));
   const gestureArms = armOwner === 'shoot' || armOwner === 'dunk' || armOwner === 'xover' || holdingBall;
   const onGround = (p.y || 0) < 0.14;
@@ -2898,8 +3198,19 @@ function posePlayer(p, dt) {
         else swingLocoArms(p, [-1, 1], 1);
       } else if (armOwner === 'dribble') {
         // Dribble clips cross the off-arm across the belly; keep [-hs] procedural while clipDrib drives [hs].
-        if (spd > 0.70) swingLocoArms(p, [-hs], 1);
-        else standArms(p, [-hs], 0.95);
+        // v3t: the Rohr dribble's off-hand guard plays through when standing (procedural swing ramps in with speed) and
+        // stays clip-owned while the crossover fades out (was a full-weight standArms snap at the move end).
+        const offT = BB.on ? (1 - Math.min(1, clipW('bb_xo') + clipW('bb_xo_l'))) * clamp((spd - 0.4) / 0.6, 0, 1) : 1;
+        const offW = p._offW = damp(p._offW == null ? offT : p._offW, offT, 6, dt);
+        if (offW > 0.01) { if (spd > 0.70) swingLocoArms(p, [-hs], offW); else standArms(p, [-hs], 0.95 * offW); }
+        // v3u: off-hand guard — upper arm out/forward, forearm across the front at waist-chest height (Rohr's off arm hangs)
+        const gW = BB.on ? 0.9 * (1 - Math.min(1, clipW('bb_xo') + clipW('bb_xo_l'))) * (1 - clamp((spd - 1.2) / 1.6, 0, 1)) : 0;
+        if (gW > 0.01) {
+          const ov = sideV(-hs, _svF);
+          armSet(-hs, _d2.copy(ov).multiplyScalar(0.50).addScaledVector(up, -0.72).addScaledVector(_f, 0.32).normalize(),
+            _v3.copy(ov).multiplyScalar(0.10).addScaledVector(up, 0.12).addScaledVector(_f, 0.92).normalize(), gW);
+          fixElbowPole(p, -hs, 0.5 * gW);
+        }
       } else if (armOwner === 'reach') {
         if (spd > 0.70) swingLocoArms(p, [-hs], 0.95);
         else standArms(p, [-hs], 0.95);
@@ -2952,13 +3263,16 @@ function posePlayer(p, dt) {
     }
   }
   lockFeet(p, dt);
-  if (armOwner !== 'shoot' && armOwner !== 'dunk' && armOwner !== 'xover') {
+  // v3t: while the Rohr crossover fades into the dribble clip, keep the crossover's guard/gate exemption (the gate
+  // switching on the frame the move ends kicked the crossing hand out of the torso core = 0.13 m hand pop).
+  const xoFade = armOwner === 'dribble' && (clipW('bb_xo') + clipW('bb_xo_l')) > 0.05;
+  if (armOwner !== 'shoot' && armOwner !== 'dunk' && armOwner !== 'xover' && !xoFade) {
     const sides = (holdingBall || armOwner === 'dribble' || armOwner === 'reach') ? [-hs] : [-1, 1];
     softenArmGuard(p, sides, dt);
   }
   if (onGround) uprightStanding(p, armOwner);
   smoothUpperBody(p, dt);
-  if (armOwner !== 'shoot' && armOwner !== 'dunk' && armOwner !== 'xover' && armOwner !== 'oop') gateArmThrough(p, armOwner);
+  if (armOwner !== 'shoot' && armOwner !== 'dunk' && armOwner !== 'xover' && armOwner !== 'oop' && !xoFade) gateArmThrough(p, armOwner);
 }
 // hooper24 hard gate: a forearm/hand inside the chest core (same test as QA's measureArmIntegrity) is rotated
 // out at the shoulder, after smoothing, and the filter state is synced so it does not ease back in.
@@ -3098,6 +3412,330 @@ const LAND_BONES = ['hips', 'spine', 'lUp', 'lLeg', 'rUp', 'rLeg'];
 // GAIT holds per-clip stride data MEASURED from the clips at boot (not guessed): cycle length, steps, left-strike phase,
 // authored ground speed (stance-foot speed relative to the hips) per metre of leg, and pelvis hover (clip hips are pinned).
 const GAIT = { ready: false, clips: {} };
+// v3s: Mixamo clips retargeted on HOOPER-TPOSE (hooper_mx2.glb). Retarget is done at load in world space
+// (GA = GT·WT⁻¹·WA, local = parentGA⁻¹·GA), so the T-pose bind vs the A-pose rig doesn't bend the arms; the left
+// dribble is a world-space mirror. Hips: XZ stripped (in place), height mapped by leg-length ratio.
+const MX2 = { on: false, loco: false, drib: null, info: null };
+function applyMx2(rig, mx, clips) {
+  const T = THREE;
+  rig.updateMatrixWorld(true); mx.scene.updateMatrixWorld(true);
+  const A = {}, S = {};
+  rig.traverse(o => { if (/^mixamorig/.test(o.name)) A[o.name] = o; });
+  mx.scene.traverse(o => { if (/^mixamorig/.test(o.name)) S[o.name] = o; });
+  const names = Object.keys(A).filter(n => S[n]);
+  if (names.length < 20 || !A.mixamorigHips || !S.mixamorigHips) throw new Error('mx2 rig mismatch ' + names.length);
+  const wq = o => o.getWorldQuaternion(new T.Quaternion()), wp = o => o.getWorldPosition(new T.Vector3());
+  const WA = {}, WT = {};
+  for (const n of names) { WA[n] = wq(A[n]); WT[n] = wq(S[n]); }
+  const WAroot = wq(A.mixamorigHips.parent);
+  const legLen = M => ['mixamorigLeftLeg', 'mixamorigLeftFoot'].reduce((a, k) => a + (M[k] ? M[k].position.length() * M[k].parent.getWorldScale(new T.Vector3()).y : 0), 0);
+  const kL = legLen(A) / Math.max(0.1, legLen(S));
+  const hA = wp(A.mixamorigHips), hT = wp(S.mixamorigHips);
+  const partner = n => n.indexOf('Left') !== -1 ? n.replace('Left', 'Right') : (n.indexOf('Right') !== -1 ? n.replace('Right', 'Left') : n);
+  const mixer = new T.AnimationMixer(mx.scene);
+  const mirQ = q => new T.Quaternion(q.x, -q.y, -q.z, q.w);
+  const bake = (clip, name, mirror, keep) => {
+    const act = mixer.clipAction(clip); act.reset(); act.setEffectiveWeight(1); act.play();
+    const n0 = clip.tracks.find(t => /Hips\.quaternion$/.test(t.name));
+    const times = n0 ? Array.from(n0.times) : [0];
+    const outQ = {}, outP = [];
+    for (const n of names) outQ[n] = [];
+    const G = {}, Gm = {};
+    let handY = [];
+    for (const t of times) {
+      mixer.setTime(t); mx.scene.updateMatrixWorld(true);
+      for (const n of names) G[n] = wq(S[n]).multiply(WT[n].clone().invert()); // body-part delta from bind
+      for (const n of names) {
+        const src = mirror ? partner(n) : n;
+        const d = mirror ? mirQ(G[src] || G[n]) : G[n];
+        Gm[n] = d.clone().multiply(WA[n]); // target world orientation
+      }
+      for (const n of names) {
+        const par = A[n].parent, pn = par && par.name;
+        const PW = (pn && Gm[pn]) ? Gm[pn] : WAroot;
+        const L = PW.clone().invert().multiply(Gm[n]);
+        outQ[n].push(L.x, L.y, L.z, L.w);
+      }
+      const hp = wp(S.mixamorigHips);
+      const y = hA.y + (hp.y - hT.y) * kL;
+      const v = A.mixamorigHips.parent.worldToLocal(new T.Vector3(hA.x, y, hA.z));
+      outP.push(v.x, v.y, v.z);
+      const rh = S[mirror ? 'mixamorigLeftHand' : 'mixamorigRightHand'];
+      if (rh) handY.push(wp(rh).y);
+    }
+    act.stop(); mixer.uncacheAction(clip);
+    const tr = [];
+    for (const n of names) if (!keep || keep(n)) tr.push(new T.QuaternionKeyframeTrack(n + '.quaternion', times, outQ[n]));
+    if (!keep || keep('mixamorigHips')) tr.push(new T.VectorKeyframeTrack('mixamorigHips.position', times, outP));
+    const c = new T.AnimationClip(name, times[times.length - 1], tr);
+    c._handY = handY; c._times = times;
+    return c;
+  };
+  const src = {}; for (const c of mx.animations) src[c.name] = c;
+  if (!src.mx_run || !src.mx_sprint || !src.mx_dribble) throw new Error('mx2 clips missing');
+  const UP = /(Spine|Neck|Head|Shoulder|Arm|Hand)/;
+  const newRun = bake(src.mx_run, 'run'), newSprint = bake(src.mx_sprint, 'sprint');
+  const dR = bake(src.mx_dribble, 'dribble_upper', false, n => UP.test(n));
+  const dL = bake(src.mx_dribble, 'dribble_l_upper', true, n => UP.test(n));
+  // Stationary dribble = mocap upper body over the idle's first-frame legs (the Mixamo dribble squats at ~90° knee;
+  // David wants the handler upright — v3q). Held legs = no loop pop; posePlayer adds the slight athletic bend.
+  const legHold = (name, upper) => {
+    const tr = upper.tracks.slice();
+    if (clips.idle) for (const t of clips.idle.tracks) {
+      if (UP.test(t.name.split('.')[0])) continue;
+      if (!/\.(quaternion|position)$/.test(t.name)) continue;
+      const k = t.getValueSize(), v0 = Array.from(t.values.slice(0, k));
+      const Ctor = /quaternion$/.test(t.name) ? T.QuaternionKeyframeTrack : T.VectorKeyframeTrack;
+      tr.push(new Ctor(t.name, [0, upper.duration], v0.concat(v0)));
+    }
+    return new T.AnimationClip(name, upper.duration, tr);
+  };
+  // Hand-lowest frames → bounce sync (first contact + period) for the ball/hand phase lock.
+  const hy = dR._handY, ts = dR._times, mins = [];
+  for (let i = 1; i < hy.length - 1; i++) if (hy[i] <= hy[i - 1] && hy[i] < hy[i + 1]) mins.push(ts[i]);
+  const per = mins.length >= 2 ? (mins[mins.length - 1] - mins[0]) / (mins.length - 1) : 0.7;
+  MX2.drib = { t0: mins.length ? mins[0] : 11 / 30, per };
+  clips.run_old = clips.run; clips.sprint_old = clips.sprint; clips.dribble_old = clips.dribble; clips.dribble_l_old = clips.dribble_l;
+  // Mixamo 'Running Forward Quickly' / 'Standard Sprint' run at ~60° knee, hips ~73% of standing (hip/H .39-.45 in game
+  // vs .56) = the crouch David rejected. Default keeps the v3r run legs; ?mxrun=1 swaps them in for A/B.
+  MX2.loco = typeof location !== 'undefined' && /[?&]mxrun=1/.test(location.search);
+  if (MX2.loco) { clips.run = newRun; clips.sprint = newSprint; }
+  clips.dribble_upper = dR; clips.dribble_l_upper = dL;
+  clips.dribble = legHold('dribble', dR); clips.dribble_l = legHold('dribble_l', dL);
+  const LOWER_RE = /(Hips|UpLeg|Leg|Foot|Toe)(\.|$)/;
+  if (MX2.loco) for (const n of ['run', 'sprint']) clips[n + '_lower'] = new T.AnimationClip(n + '_lower', clips[n].duration, clips[n].tracks.filter(t => LOWER_RE.test(t.name)));
+  MX2.on = true; MX2.info = { kL: +kL.toFixed(3), bones: names.length, drib: MX2.drib, run: +newRun.duration.toFixed(3), sprint: +newSprint.duration.toFixed(3), loco: MX2.loco };
+  if (typeof window !== 'undefined') window.__mx2 = MX2.info;
+}
+// v3t: Anderson Rohr 'Mocap Pack 09: Basketball' (Rokoko skeleton, bones renamed to mixamorig* in Blender, trimmed to
+// a 2-bounce right-hand loop + one R→L crossover). Retarget is world-space like applyMx2 but rest-corrected: the Rokoko
+// bind is a T-pose and ours an A-pose, so each bone's delta is applied after a swing C that maps our rest bone direction
+// onto the source's (plus a yaw R0 aligning the two hips). Upper body only — legs stay on our upright clips (v3q/v3r).
+// v3v: anatomical arm clamp on baked local tracks (root cause of the warped arms: the source hands carry 60–130° of roll
+// and 80–100° of wrist bend vs our bind, and our rig has no twist bones → candy-wrapper at the wrist / folded hands).
+// Per frame: hand roll moves into the forearm (pronation lives there), forearm roll ≤ ±75°, hand roll ≤ ±20°,
+// wrist bend ≤ 50°, elbow flex 0–150° (no hyperextension). Hand world direction is kept where the limits allow.
+const ARMLIM = { foreTw: 75, handTw: 20, wrist: 50, elbow: 150 };
+function armClampClip(clip, A) {
+  const T = THREE, D = Math.PI / 180, st = { n: 0, hT: 0, wr: 0, fT: 0 };
+  const tr = {}; for (const t of clip.tracks) tr[t.name] = t;
+  const axisOf = b => { const c = b.children.find(o => /^mixamorig/.test(o.name)); return c && c.position.lengthSq() > 1e-10 ? c.position.clone().normalize() : new T.Vector3(0, 1, 0); };
+  const split = (q, ax) => { // q = swing·twist about ax
+    const p = new T.Vector3(q.x, q.y, q.z), d = ax.dot(p);
+    const tw = new T.Quaternion(ax.x * d, ax.y * d, ax.z * d, q.w); if (tw.lengthSq() < 1e-12) tw.identity(); else tw.normalize();
+    const sw = q.clone().multiply(tw.clone().invert());
+    let a = 2 * Math.atan2(Math.sqrt(tw.x * tw.x + tw.y * tw.y + tw.z * tw.z), tw.w); if (a > Math.PI) a -= 2 * Math.PI;
+    if (tw.x * ax.x + tw.y * ax.y + tw.z * ax.z < 0) a = -a;
+    return { sw, a };
+  };
+  const angOf = q => 2 * Math.acos(Math.min(1, Math.abs(q.w)));
+  for (const S of ['Left', 'Right']) {
+    const nF = 'mixamorig' + S + 'ForeArm', nH = 'mixamorig' + S + 'Hand';
+    const tF = tr[nF + '.quaternion'], tH = tr[nH + '.quaternion'];
+    if (!tF || !tH || !A[nF] || !A[nH] || tF.times.length !== tH.times.length) continue;
+    const bF = A[nF].quaternion.clone(), bH = A[nH].quaternion.clone(), bFi = bF.clone().invert(), bHi = bH.clone().invert();
+    const axF = axisOf(A[nF]), axH = axisOf(A[nH]);
+    const axHinF = axH.clone().applyQuaternion(bH), sgn = Math.sign(axHinF.dot(axF)) || 1;
+    const vF = tF.values, vH = tH.values, qF = new T.Quaternion(), qH = new T.Quaternion();
+    for (let i = 0; i < vF.length; i += 4) {
+      qF.fromArray(vF, i); qH.fromArray(vH, i);
+      // 1) hand roll → forearm roll (about the forearm axis), forearm roll clamped
+      const h0 = split(bHi.clone().multiply(qH), axH);
+      const f0 = split(bFi.clone().multiply(qF), axF);
+      const soft = (x, L) => L * Math.tanh(x / L); // soft limits (no velocity kink at the limit)
+      const want = f0.a + sgn * h0.a, fa = soft(want, ARMLIM.foreTw * D);
+      const R = new T.Quaternion().setFromAxisAngle(axF, fa - f0.a);
+      // elbow flex ≤ 150°: scale the forearm swing
+      let fsw = f0.sw.clone(); const fsa = angOf(fsw);
+      if (fsa > ARMLIM.elbow * D) fsw = new T.Quaternion().slerp(fsw, (ARMLIM.elbow * D) / fsa);
+      const qF2 = bF.clone().multiply(fsw).multiply(new T.Quaternion().setFromAxisAngle(axF, fa));
+      // keep the hand's world orientation: qF·qH = qF2·qH2
+      const qH2 = qF2.clone().invert().multiply(qF).multiply(qH);
+      const h1 = split(bHi.clone().multiply(qH2), axH);
+      const ha = soft(h1.a, ARMLIM.handTw * D);
+      let hsw = h1.sw; const hsa = angOf(hsw);
+      if (hsa > 1e-4) { hsw = new T.Quaternion().slerp(hsw, soft(hsa, ARMLIM.wrist * D) / hsa); if (hsa > ARMLIM.wrist * D) st.wr++; }
+      if (Math.abs(h0.a) > ARMLIM.handTw * D) st.hT++; if (Math.abs(want) > ARMLIM.foreTw * D) st.fT++;
+      const qH3 = bH.clone().multiply(hsw).multiply(new T.Quaternion().setFromAxisAngle(axH, ha));
+      if (qF2.dot(qF) < 0) qF2.set(-qF2.x, -qF2.y, -qF2.z, -qF2.w); if (qH3.dot(qH) < 0) qH3.set(-qH3.x, -qH3.y, -qH3.z, -qH3.w);
+      qF2.toArray(vF, i); qH3.toArray(vH, i); st.n++;
+      void R;
+    }
+    // re-hemisphere for smooth slerp
+    for (const v of [vF, vH]) for (let i = 4; i < v.length; i += 4) if (v[i] * v[i - 4] + v[i + 1] * v[i - 3] + v[i + 2] * v[i - 2] + v[i + 3] * v[i - 1] < 0) for (let k = 0; k < 4; k++) v[i + k] = -v[i + k];
+  }
+  return st;
+}
+const BB = { on: false, drib: null, xo: null, shot: null, info: null };
+function applyBb(rig, bb, clips) {
+  const T = THREE;
+  rig.updateMatrixWorld(true); bb.scene.updateMatrixWorld(true);
+  const A = {}, S = {};
+  rig.traverse(o => { if (/^mixamorig/.test(o.name)) A[o.name] = o; });
+  bb.scene.traverse(o => { if (/^mixamorig/.test(o.name)) S[o.name] = o; });
+  const names = Object.keys(A).filter(n => S[n]);
+  if (names.length < 20 || !A.mixamorigHips || !S.mixamorigHips) throw new Error('bb rig mismatch ' + names.length);
+  const wq = o => o.getWorldQuaternion(new T.Quaternion()), wp = o => o.getWorldPosition(new T.Vector3());
+  const WA = {}, WS = {};
+  for (const n of names) { WA[n] = wq(A[n]); WS[n] = wq(S[n]); }
+  const WAroot = wq(A.mixamorigHips.parent);
+  const hv = M => { const v = wp(M.mixamorigLeftUpLeg).sub(wp(M.mixamorigRightUpLeg)); v.y = 0; return v.normalize(); };
+  const R0 = new T.Quaternion().setFromUnitVectors(hv(S), hv(A)), R0i = R0.clone().invert();
+  const C = {};
+  // v3u: prefer the centre-line child (Hips→Spine, Spine2→Neck). The first child was a shoulder/upleg, so the rest swing
+  // C for the trunk came from a sideways bone = a bogus chest rotation (the hunch).
+  const childOf = n => { const cs = A[n].children.filter(o => S[o.name] && names.indexOf(o.name) !== -1); const c = cs.find(o => !/Left|Right/.test(o.name)) || cs[0]; return c ? c.name : null; };
+  for (const n of names) { // parents first (traverse order)
+    const c = childOf(n);
+    if (c) {
+      const dA = wp(A[c]).sub(wp(A[n])), dS = wp(S[c]).sub(wp(S[n])).applyQuaternion(R0);
+      C[n] = (dA.lengthSq() > 1e-10 && dS.lengthSq() > 1e-10) ? new T.Quaternion().setFromUnitVectors(dA.normalize(), dS.normalize()) : new T.Quaternion();
+    } else { const pn = A[n].parent && A[n].parent.name; C[n] = (pn && C[pn]) ? C[pn].clone() : new T.Quaternion(); }
+  }
+  const partner = n => n.indexOf('Left') !== -1 ? n.replace('Left', 'Right') : (n.indexOf('Right') !== -1 ? n.replace('Right', 'Left') : n);
+  const mirQ = q => new T.Quaternion(q.x, -q.y, -q.z, q.w);
+  const UP = /(Spine|Neck|Head|Shoulder|Arm|Hand)/;
+  const mixer = new T.AnimationMixer(bb.scene);
+  // v3u posture: a constant back-rotation of the trunk (motion kept), spread up the spine (rig X = lateral axis);
+  // descendants ride along so the arms stay chest-relative.
+  const SPF = { mixamorigSpine: 0.5, mixamorigSpine1: 0.8 };
+  const isUnder = (n, anc) => { for (let o = A[n]; o; o = o.parent) if (o.name === anc) return true; return false; };
+  const kL = (() => { const L = M => ['mixamorigLeftLeg', 'mixamorigLeftFoot'].reduce((a, k) => a + (M[k] ? M[k].position.length() * M[k].parent.getWorldScale(new T.Vector3()).y : 0), 0); return L(A) / Math.max(0.1, L(S)); })();
+  const hA = wp(A.mixamorigHips);
+  const bake = (clip, name, mirror, loopFix, chestT, headT, full, yawAt) => {
+    const act = mixer.clipAction(clip); act.reset(); act.setEffectiveWeight(1); act.play();
+    const n0 = clip.tracks.find(t => /Hips\.quaternion$/.test(t.name));
+    const times = n0 ? Array.from(n0.times) : [0];
+    const keep = full ? names.slice() : names.filter(n => UP.test(n));
+    const outQ = {}; for (const n of keep) outQ[n] = [];
+    const G = {}, frames = [], hipY = [], footY = [];
+    for (const t of times) {
+      mixer.setTime(t); bb.scene.updateMatrixWorld(true);
+      for (const n of names) G[n] = R0.clone().multiply(wq(S[n])).multiply(WS[n].clone().invert()).multiply(R0i);
+      const Gm = {};
+      for (const n of names) {
+        const d = mirror ? mirQ(G[partner(n)] || G[n]) : G[n];
+        const c = mirror ? mirQ(C[partner(n)] || C[n]) : C[n];
+        Gm[n] = d.clone().multiply(c).multiply(WA[n]);
+      }
+      frames.push(Gm); hipY.push(wp(S.mixamorigHips).y);
+      footY.push(Math.min(...['mixamorigLeftFoot', 'mixamorigRightFoot', 'mixamorigLeftToeBase', 'mixamorigRightToeBase'].filter(k => S[k]).map(k => wp(S[k]).y)));
+    }
+    if (full && false) { // v3v: off — the takes are now baked onto the dribble armature in Blender (v3u's 180° hips offset is gone)
+      // v3u: these takes carry a constant hips offset vs the bind (~180° about Z) → cancel the hips delta at the
+      // first (standing) frame, then the heading at release below. Every bone gets the same world pre-rotation.
+      const Q0 = frames[0].mixamorigHips.clone().multiply(WA.mixamorigHips.clone().invert()).invert();
+      for (const Gm of frames) for (const n of names) Gm[n].premultiply(Q0);
+    }
+    if (full && yawAt != null) { // remove the actor's heading every frame (curved layup approach; the game owns facing)
+      const Y = new T.Vector3(0, 1, 0), WAhi = WA.mixamorigHips.clone().invert();
+      let prev = null;
+      for (const Gm of frames) {
+        const fv = new T.Vector3(0, 0, 1).applyQuaternion(WAhi).applyQuaternion(Gm.mixamorigHips);
+        let yaw = Math.atan2(fv.x, fv.z);
+        if (prev != null) { while (yaw - prev > Math.PI) yaw -= 2 * Math.PI; while (yaw - prev < -Math.PI) yaw += 2 * Math.PI; }
+        prev = yaw;
+        const Ry = new T.Quaternion().setFromAxisAngle(Y, -yaw);
+        for (const n of names) Gm[n].premultiply(Ry);
+      }
+    }
+    // chestT = back-rotation of the upper trunk (rad), calibrated in game: hips→neck pitch drops ~0.55° per degree.
+    const cP = chestT ? -chestT : 0, hP = 0;
+    const X = new T.Vector3(1, 0, 0);
+    const fr = {}; for (const n of names) {
+      let f = SPF[n] != null ? SPF[n] : (isUnder(n, 'mixamorigSpine2') ? 1 : 0);
+      let h = n === 'mixamorigHead' ? 1 : (n === 'mixamorigNeck' ? 0.5 : 0);
+      fr[n] = (f || h) ? new T.Quaternion().setFromAxisAngle(X, -(cP * f + hP * h)) : null;
+    }
+    for (const Gm of frames) {
+      if (cP || hP) for (const n of names) if (fr[n]) Gm[n].premultiply(fr[n]);
+      for (const n of keep) {
+        const pn = A[n].parent && A[n].parent.name;
+        const L = ((pn && Gm[pn]) ? Gm[pn] : WAroot).clone().invert().multiply(Gm[n]);
+        outQ[n].push(L.x, L.y, L.z, L.w);
+      }
+    }
+    (BB.post || (BB.post = {}))[name] = { chestFixDeg: +(cP * 57.3).toFixed(1) };
+    act.stop(); mixer.uncacheAction(clip);
+    let posTr = null;
+    if (full) { // v3v: hips height = source hips-above-lowest-foot, scaled by the standing hip ratio. Grounded frames keep the
+      // feet on the floor (the gather crouch comes from the take); airborne frames add only leg tuck — the game owns the arc.
+      if (BB.stand == null) BB.stand = Math.max(0.3, hipY[0] - footY[0]);
+      const kH = hA.y / BB.stand, pv = [];
+      for (let i = 0; i < times.length; i++) {
+        const dy = Math.min(0.02, (hipY[i] - footY[i]) - BB.stand) * kH;
+        const v = A.mixamorigHips.parent.worldToLocal(new T.Vector3(hA.x, hA.y + dy, hA.z)); pv.push(v.x, v.y, v.z);
+      }
+      posTr = new T.VectorKeyframeTrack('mixamorigHips.position', times, pv);
+    }
+    const tr = [], q0 = new T.Quaternion(), q1 = new T.Quaternion(), e = new T.Quaternion(), I = new T.Quaternion(), q = new T.Quaternion();
+    const Tn = times[times.length - 1] || 1;
+    for (const n of keep) {
+      const v = outQ[n];
+      for (let i = 4; i < v.length; i += 4) if (v[i] * v[i - 4] + v[i + 1] * v[i - 3] + v[i + 2] * v[i - 2] + v[i + 3] * v[i - 1] < 0) for (let k = 0; k < 4; k++) v[i + k] = -v[i + k];
+      if (loopFix) { // spread the loop-seam error over the clip: q'(t) = q(t)·slerp(I, q(T)⁻¹q(0), t/T)
+        q0.fromArray(v, 0); q1.fromArray(v, v.length - 4); e.copy(q1).invert().multiply(q0);
+        for (let i = 0; i < times.length; i++) { q.fromArray(v, i * 4).multiply(I.identity().slerp(e, times[i] / Tn)); q.toArray(v, i * 4); }
+      }
+      tr.push(new T.QuaternionKeyframeTrack(n + '.quaternion', times, v));
+    }
+    if (posTr) tr.push(posTr);
+    return new T.AnimationClip(name, Tn, tr);
+  };
+  const src = {}; for (const c of bb.animations) src[c.name] = c;
+  if (!src.bb_drib || !src.bb_xo) throw new Error('bb clips missing');
+  const CH = 40 / 57.3, HD = 0, CHX = 35 / 57.3; // v3u: Rohr upper body leans ~30° at the chest on our rig → back to ~12° (athletic), head rides up with it
+  const dR = bake(src.bb_drib, 'dribble_upper', false, true, CH, HD), dL = bake(src.bb_drib, 'dribble_l_upper', true, true, CH, HD);
+  const legHold = (name, upper) => {
+    const tr = upper.tracks.slice();
+    if (clips.idle) for (const t of clips.idle.tracks) {
+      if (UP.test(t.name.split('.')[0]) || !/\.(quaternion|position)$/.test(t.name)) continue;
+      const k = t.getValueSize(), v0 = Array.from(t.values.slice(0, k));
+      const Ctor = /quaternion$/.test(t.name) ? T.QuaternionKeyframeTrack : T.VectorKeyframeTrack;
+      tr.push(new Ctor(t.name, [0, upper.duration], v0.concat(v0)));
+    }
+    return new T.AnimationClip(name, upper.duration, tr);
+  };
+  clips.dribble_upper = dR; clips.dribble_l_upper = dL;
+  clips.dribble = legHold('dribble', dR); clips.dribble_l = legHold('dribble_l', dL);
+  clips.bb_xo = bake(src.bb_xo, 'bb_xo', false, false, CHX, HD);   // right hand → left hand
+  clips.bb_xo_l = bake(src.bb_xo, 'bb_xo_l', true, false, CHX, HD); // left hand → right hand
+  // v3u: Rohr jump shot (18 @5.70 s) + layup (16 @4.15 s), full body in place; events measured in Blender (tools/rohr_shot2.py)
+  if (src.bb_jump && src.bb_lay) {
+    clips.bb_jump = bake(src.bb_jump, 'bb_jump', false, false, null, null, true, 0.70);
+    clips.bb_jump_l = bake(src.bb_jump, 'bb_jump_l', true, false, null, null, true, 0.70);
+    clips.bb_lay = bake(src.bb_lay, 'bb_lay', false, false, null, null, true, 1.23);
+    clips.bb_lay_l = bake(src.bb_lay, 'bb_lay_l', true, false, null, null, true, 1.23);
+    if (src.bb_dunk) { // v3v: Rohr Slam Dunk 01 (1.70–3.20 s): dip .47, takeoff .67, hand at the rim .88, touchdown 1.20
+      clips.bb_dunk = bake(src.bb_dunk, 'bb_dunk', false, false, null, null, true, 0.88);
+      clips.bb_dunk_l = bake(src.bb_dunk, 'bb_dunk_l', true, false, null, null, true, 0.88);
+      BB.dunk = { start: 0.0, take: 0.67, rim: 0.88, hold: 0.96, land: 1.20, dur: clips.bb_dunk.duration };
+    }
+    BB.shot = { jump: { start: 0.0, take: 0.47, rel: 0.70, land: 0.95, dur: clips.bb_jump.duration },
+                lay: { start: 0.20, take: 0.88, rel: 1.23, land: 1.33, dur: clips.bb_lay.duration } };
+  }
+  // hand-lowest (= release) times measured in Blender on the source clip (tools: /tmp/rohr_export.py, NOTES v3t)
+  BB.drib = { contacts: [0, 0.9, dR.duration] };
+  BB.xo = { release: 0.2, catch: 0.5833, lrel: 1.1167, dur: clips.bb_xo.duration };
+  // v3v: anatomical clamp on every arm clip we own (Rohr + Mixamo mx2 + the older mc_* set)
+  const AC = {}; if (!/[?&]armfix=0/.test(typeof location !== 'undefined' ? location.search : '')) for (const k of Object.keys(clips)) if (clips[k] && clips[k].tracks && /^(bb_|mc_|dribble|run|sprint|walk|jog|idle|shoot|dunk|layup)/.test(k)) { const r = armClampClip(clips[k], A); if (r.n) AC[k] = r; }
+  BB.armClamp = AC;
+  BB.on = true; BB.info = { post: BB.post, armClamp: AC, bones: names.length, drib: +dR.duration.toFixed(3), xo: +clips.bb_xo.duration.toFixed(3) };
+  if (typeof window !== 'undefined') window.__bb = BB.info;
+}
+// Dribble clip time for a ball phase: the hand's release (clip hand-minimum) lands on ph = hold (ball leaves the hand).
+function bbDribTime(dribT, hold) {
+  const c = BB.drib.contacts, n = c.length - 1, x = dribT - hold, k0 = Math.floor(x), f = x - k0, k = ((k0 % n) + n) % n;
+  return c[k] + f * (c[k + 1] - c[k]);
+}
+// Crossover clip time for move progress u (ball: release u=.10, floor u=.37, catch u=.64; ends at mid-hold).
+function bbXoTime(u) {
+  const X = BB.xo, mid = (X.catch + X.lrel) / 2;
+  if (u < 0.10) return X.release - 0.12 + (u / 0.10) * 0.12;
+  if (u < 0.64) return X.release + ((u - 0.10) / 0.54) * (X.catch - X.release);
+  return Math.min(X.dur - 1e-4, X.catch + ((Math.min(u, 1) - 0.64) / 0.36) * (mid - X.catch));
+}
+
 const _gq1 = new THREE.Quaternion(), _gq2 = new THREE.Quaternion(), _gq3 = new THREE.Quaternion(), _gfq = new THREE.Quaternion();
 const _gH = new THREE.Vector3(), _gK = new THREE.Vector3(), _gA = new THREE.Vector3(), _gT = new THREE.Vector3(), _gU = new THREE.Vector3(), _gV = new THREE.Vector3(), _gN = new THREE.Vector3();
 function legLenOf(p) {
@@ -3174,7 +3812,7 @@ function reshapeRunKnees(p) {
 function measureGait(p) {
   if (GAIT.ready || !p.mixer || !p.bones || !p.bones.lUp) return;
   GAIT.ready = true;
-  const save = {}; for (const k in p.act) { const a = p.act[k]; save[k] = { en: a.enabled, w: a.getEffectiveWeight(), t: a.time, ts: a.timeScale, run: a.isRunning() }; }
+  const save = {}; for (const k in p.act) { const a = p.act[k]; save[k] = { en: a.enabled, w: a.getEffectiveWeight(), t: a.time, ts: a.timeScale, run: a.isScheduled() }; } // v3u: was isRunning() = false at timeScale 0 → the measured (user) player's bounce-synced dribble clips were stopped for good (arms hung at bind pose)
   const sg = { gp: p.g.position.clone(), gr: p.g.rotation.y, pp: p.pivot.position.clone(), pr: p.pivot.rotation.clone() };
   p.g.position.set(0, 0, 0); p.g.rotation.set(0, 0, 0); p.pivot.position.set(0, 0, 0); p.pivot.rotation.set(0, 0, 0);
   const V = new THREE.Vector3(), H = new THREE.Vector3();
@@ -3225,6 +3863,7 @@ function measureAnk(p) {
     if (!o.isSkinnedMesh || !/Shoes_(L|R)/.test(o.name || '')) return;
     const foot = /_L/.test(o.name) ? p.bones.lFoot : p.bones.rFoot; foot.getWorldPosition(A);
     const g = o.geometry.attributes.position; let mn = 1e9;
+    o.updateWorldMatrix(true, false); // v4a: POSE_SKIP
     for (let i = 0; i < g.count; i += 3) { o.getVertexPosition(i, v); o.localToWorld(v); if (v.y < mn) mn = v.y; }
     if (mn < 1e8) { sum += A.y - mn; n++; }
   });
@@ -3242,6 +3881,7 @@ function measureSolePts(p) {
     if (!o.isSkinnedMesh || !/Shoes_(L|R)/.test(o.name || '')) return;
     const side = /_L/.test(o.name) ? 'L' : 'R', foot = side === 'L' ? p.bones.lFoot : p.bones.rFoot;
     const g = o.geometry.attributes.position, arr = [];
+    o.updateWorldMatrix(true, false); // v4a: POSE_SKIP
     for (let i = 0; i < g.count; i += 2) { o.getVertexPosition(i, v); o.localToWorld(v); arr.push([v.y, v.x, v.z]); }
     arr.sort((a, b) => a[0] - b[0]);
     // spread: lowest 400 → pick heel-to-toe extremes + middle so roll is captured with few points
@@ -3534,8 +4174,12 @@ function setActW(p, name, w, dt, k) {
   if (!a) return;
   const ew = a.getEffectiveWeight();
   const cur = clamp(Number.isFinite(a.weight) ? a.weight : (Number.isFinite(ew) ? ew : 0), 0, 1);
+  // v4a PERF: a clip fading to 0 used to stay enabled forever at ~1e-6 weight (every clip of every player was evaluated each
+  // frame: slerps + ~20 MB/s of garbage). Below 0.003 on the way out it is disabled (zero weight, interpolants skipped).
+  const nw = clamp(damp(cur, w, k || 5, dt), 0, 1);
+  if (w <= 0 && nw < 0.003) { if (a.enabled || a.weight !== 0) { a.enabled = true; a.setEffectiveWeight(0); a.enabled = false; } return; }
   a.enabled = true;
-  a.setEffectiveWeight(clamp(damp(cur, w, k || 5, dt), 0, 1));
+  a.setEffectiveWeight(nw);
 }
 function locoStridePhase(p) {
   let best = null, bw = 0;
@@ -3829,7 +4473,59 @@ function applyMocapBlend(p, dt, sp, air, wI, wW, wR, wS, wSL, wSR, dribbling, sh
   // Finishes: play the captured clip once; legs + body, hooper11 still owns ball attach / light aim.
   let mShot = 0, mLay = 0, mJmp = 0;
   const kind = (p.sd && (p.sd.kind || p.sd.type || p.sd.style)) || '';
-  if (p.state === 'shoot') {
+  // v3u: Rohr jump shot / layup (full body, in place). Time is placed from the game's shot clock: gather → takeoff,
+  // takeoff → release (wrist peak = ball release), then real time through the landing while the weight eases out.
+  let bbShotW = 0;
+  if (BB.shot && p.act.bb_jump) {
+    const sd = p.sd, shootingNow = p.state === 'shoot' && sd && sd.kind !== 'ft';
+    const layK = !!(sd && /layup|floater|euro|finger|bank|reverse/.test(String(sd.kind) + ' ' + String(sd.style || '')));
+    // v3u: layup take collapses through the floor on our rig (its leg/hips channels are in another armature space) →
+    // layups/floaters stay on the existing clip until that take is re-exported; the Rohr jump shot ships.
+    if (shootingNow && !/floater|reverse/.test(String(sd.kind) + ' ' + String(sd.style || '')) && (!p._bbS || p._bbS.sd !== sd)) {
+      const lay = layK; // v3v: layup take re-exported (correct armature space) → on
+      p._bbS = { sd, nm: (lay ? 'bb_lay' : 'bb_jump') + (p.hand > 0 ? '_l' : ''), ev: lay ? BB.shot.lay : BB.shot.jump, t: 0 };
+    }
+    const S = p._bbS;
+    if (S) {
+      const a = p.act[S.nm], ev = S.ev, sd = S.sd;
+      if (shootingNow && sd === p.sd) {
+        const gT = Math.max(0.12, sd.gather || 0.28), rT = Math.max(gT + 0.08, sd.auto && sd.releaseAt ? sd.releaseAt : (sd.apex || 0.56) * 1.12);
+        const st = p.st || 0;
+        S.t = st < gT ? ev.start + (st / gT) * (ev.take - ev.start)
+          : st < rT ? ev.take + ((st - gT) / (rT - gT)) * (ev.rel - ev.take)
+          : ev.rel + (st - rT);
+        S.t = Math.min(S.t, ev.land - 0.02 + Math.max(0, st - rT) * 0.25); // hold just above landing until we touch down
+      } else S.t += dt; // landed: play the landing out
+      a.timeScale = 0; a.time = Math.min(ev.dur - 1e-3, S.t);
+      bbShotW = (shootingNow && S.sd === p.sd) ? 1 : 0; // only the shot that started it (a layup right after a jumper fades it out)
+      for (const n of ['bb_jump', 'bb_jump_l', 'bb_lay', 'bb_lay_l']) setActW(p, n, n === S.nm ? bbShotW : 0, dt, bbShotW ? 12 : 6);
+      if (!bbShotW && a.getEffectiveWeight() < 0.01) p._bbS = null;
+    }
+  }
+  p._bbShotOn = bbShotW > 0;
+  // v3v: Rohr dunk on the game's dunk timeline: gather → takeoff, fly → hand at the rim, hang holds, drop → touchdown.
+  let bbDunkW = 0;
+  if (BB.dunk && p.act.bb_dunk) {
+    const sd = p.sd, dunking = (p.state === 'dunk') && sd && !/windmill|360/.test(String(sd.style || ''));
+    if (dunking && (!p._bbD || p._bbD.sd !== sd)) p._bbD = { sd, nm: 'bb_dunk' + (p.hand > 0 ? '_l' : ''), t: 0, y0: 0 };
+    const D = p._bbD;
+    if (D) {
+      const E = BB.dunk, a = p.act[D.nm], s = D.sd, ph = s.phase;
+      if (dunking && s === p.sd) {
+        if (ph === 'gather') D.t = E.start + clamp(p.st / Math.max(0.1, s.gather || 0.4), 0, 1) * (E.take - E.start);
+        else if (ph === 'fly') D.t = E.take + clamp((p.st - (s.fly0 || 0)) / Math.max(0.15, s.flyT || 0.5), 0, 1) * (E.rim - E.take);
+        else if (ph === 'slam' || ph === 'hang' || ph === 'catch') D.t = Math.min(E.hold, Math.max(D.t, E.rim) + dt * 0.35);
+        else if (ph === 'drop') { if (!D.y0) D.y0 = Math.max(0.2, p.y || 0.2); D.t = Math.max(D.t, E.hold + (1 - clamp((p.y || 0) / D.y0, 0, 1)) * (E.land - E.hold)); }
+      } else D.t += dt;
+      a.timeScale = 0; a.time = Math.min(E.dur - 1e-3, D.t);
+      bbDunkW = (dunking && s === p.sd) ? 1 : 0;
+      for (const n of ['bb_dunk', 'bb_dunk_l']) setActW(p, n, n === D.nm ? bbDunkW : 0, dt, bbDunkW ? 7 : 14); // v3x: softer blend in/out // fast fade after touchdown (the take keeps the arms up)
+      if (!bbDunkW && a.getEffectiveWeight() < 0.01) p._bbD = null;
+    }
+  }
+  p._bbDunkOn = bbDunkW > 0;
+  p._bbFull = p._bbShotOn || p._bbDunkOn;
+  if (p.state === 'shoot' && !p._bbShotOn) {
     const isLay = /layup|floater|euro|finger|bank/.test(String(kind));
     if (p.sd && p.sd.kind === 'ft' && p.act.mc_free_throw) { if (playOnce(p, 'mc_free_throw', '_mcShot')) mShot = 1; }
     else if (isLay && p.act.mc_layup) { if (playOnce(p, 'mc_layup', '_mcShot')) mLay = 1; }
@@ -3839,7 +4535,7 @@ function applyMocapBlend(p, dt, sp, air, wI, wW, wR, wS, wSL, wSR, dribbling, sh
 
   let mDunk = 0, dunkName = null;
   if (p.state === 'dunk' || p.state === 'oop') {
-    dunkName = dunkClipName(p);
+    dunkName = p._bbDunkOn ? null : dunkClipName(p);
     if (dunkName && p.act[dunkName] && playOnce(p, dunkName, '_mcDunk')) mDunk = 1;
   } else { p._mcDunk = false; }
 
@@ -3862,7 +4558,7 @@ function applyMocapBlend(p, dt, sp, air, wI, wW, wR, wS, wSL, wSR, dribbling, sh
   if (sum > 0.001) { mI /= sum; mW /= sum; mJ /= sum; mR /= sum; mS /= sum; trans /= sum; mSlide /= sum; mBack /= sum; mReady /= sum; mDr /= sum; mDrM /= sum; mDrB /= sum; mXo /= sum; mShot /= sum; mLay /= sum; mJmp /= sum; mDunk /= sum; }
 
   // Fade Mixamo loco/dribble/slide down when mocap is driving that channel.
-  const fadeMx = (mI + mW + mJ + mR + mS + trans + mSlide + mBack + mReady + mDr + mDrM + mDrB + mXo + mShot + mLay + mJmp + mDunk) > 0.15;
+  const fadeMx = (mI + mW + mJ + mR + mS + trans + mSlide + mBack + mReady + mDr + mDrM + mDrB + mXo + mShot + mLay + mJmp + mDunk + bbShotW + bbDunkW) > 0.15;
   if (fadeMx) {
     setActW(p, 'idle', 0, dt, 6);
     setActW(p, 'walk', 0, dt, 6);
@@ -4050,16 +4746,31 @@ function blendLocomotion(p, dt) {
   // applyMocapBlend (broken retarget). Pass the Mixamo weights through for any leftover use.
   const mcWI = wI, mcWW = wW, mcWR = wR, mcWS = wS;
   // Crossfades ~0.2s (k≈5) so clip and layer changes don't snap; jump/land a touch quicker but still blended.
-  setActW(p, 'idle', wI, dt, settling ? 4.0 : 3.4);
+  // r1: the human changes speed ~2x faster than the AI; his gait clips cross-fade faster to match (else run legs at a stop).
+  const lk = p._uResp ? FEEL.locoK : 1;
+  setActW(p, 'idle', wI, dt, (settling ? 4.0 : 3.4) * lk);
   // Inertialization-style fade, half-life ≈ 0.12 s (research §4.3).
-  setActW(p, 'walk', wW, dt, 4.2);
-  setActW(p, 'run', wR, dt, 4.2);
-  setActW(p, 'sprint', wS, dt, 3.8);
-  setActW(p, 'idle_lower', wIl, dt, settling ? 4.4 : 4.0);
-  setActW(p, 'walk_lower', wWl, dt, 4.2);
-  setActW(p, 'run_lower', wRl, dt, 4.2);
-  setActW(p, 'sprint_lower', wSl, dt, 3.8);
+  setActW(p, 'walk', wW, dt, 4.2 * lk);
+  setActW(p, 'run', wR, dt, 4.2 * lk);
+  setActW(p, 'sprint', wS, dt, 3.8 * lk);
+  setActW(p, 'idle_lower', wIl, dt, (settling ? 4.4 : 4.0) * lk);
+  setActW(p, 'walk_lower', wWl, dt, 4.2 * lk);
+  setActW(p, 'run_lower', wRl, dt, 4.2 * lk);
+  setActW(p, 'sprint_lower', wSl, dt, 3.8 * lk);
   const dribK = (shooting || xover) ? 9 : 4.2;
+  // v3t: Rohr crossover (upper body) placed by move progress; fade in with the dribble's fade-out rate and out with its
+  // fade-in rate so the summed arm weight stays ~1 (no bind-pose dip = no pop at the hand switch).
+  if (p.act.bb_xo) {
+    const m = p.move, on = !!(BB.on && m && m.type === 'crossover' && !shooting && !air);
+    if (on && p._bbXo !== m) { p._bbXo = m; p._bbXoN = m.from > 0 ? 'bb_xo_l' : 'bb_xo'; }
+    const nm = p._bbXoN || 'bb_xo';
+    for (const n of ['bb_xo', 'bb_xo_l']) {
+      const a = p.act[n]; if (!a) continue;
+      if (n === nm && p._bbXo) { a.timeScale = 0; if (on) a.time = bbXoTime(clamp(m.t / m.D, 0, 1)); }
+      setActW(p, n, (on && n === nm) ? 1 : 0, dt, on ? 9 : 4.2);
+    }
+    if (!on && p._bbXo && p.act[nm].getEffectiveWeight() < 0.01) p._bbXo = null;
+  }
   setActW(p, 'dribble', wD, dt, dribK);
   setActW(p, 'dribble_l', wDL, dt, dribK);
   setActW(p, 'dribble_upper', wDU, dt, dribK);
@@ -4121,13 +4832,16 @@ function blendLocomotion(p, dt) {
   if (dribbling) {
     // Bounce-sync only the clips that are actually weighted. Never freeze a full-body
     // move/run clip at timeScale=0 — that was the running-dribble arm/leg freeze.
-    const tWant = (11 / 30) + (p.dribT - 0.5) * 0.7;
+    const DS = (MX2.on && MX2.drib) ? MX2.drib : { t0: 11 / 30, per: 0.7 };
+    const holdF = 0.31; // v3t: fixed release phase (rate-driven hold shifted the target every frame = arm jitter)
+    const tWant = (BB.on && BB.drib) ? bbDribTime(p.dribT, holdF) : DS.t0 + (p.dribT - 0.5) * DS.per;
     for (const n of ['dribble', 'dribble_l', 'dribble_upper', 'dribble_l_upper', 'mc_dribble', 'mc_dribble_back', 'mc_dribble_upper']) {
       const a = p.act[n]; if (!a) continue;
-      if ((a.getEffectiveWeight() || 0) < 0.05) continue;
       const dur = a.getClip().duration;
       if (dur <= 1e-4) continue;
       const target = ((tWant % dur) + dur) % dur;
+      // v3t: an action fading in starts on the ball phase (was: stale time chased in mid-blend = hand sweep after a crossover)
+      if ((a.getEffectiveWeight() || 0) < 0.3) { a.time = target; a.timeScale = 0; continue; }
       let err = target - a.time;
       if (err > dur * 0.5) err -= dur;
       if (err < -dur * 0.5) err += dur;
@@ -4140,10 +4854,70 @@ function blendLocomotion(p, dt) {
   applyMocapBlend(p, dt, sp, air, mcWI, mcWW, mcWR, mcWS, wSL, wSR, dribbling, shooting, xover);
   p.mixer.update(dt);
 }
+// v3x: dunk smoothing — the Rohr take's arm swing is compressed into the gather and the IK/hang targets change fast,
+// so during a dunk (plus a short tail) the torso/arm bone rotations are low-passed (≈45 ms) → no single-frame hand pops.
+function dunkSmooth(p, dt) {
+  const B = p.bones; if (!B || !dt) return;
+  const on = p.state === 'dunk';
+  if (on) p._dsTail = 0.30; else p._dsTail = Math.max(0, (p._dsTail || 0) - dt);
+  if (!on && !p._dsTail) { p._dsq = null; return; }
+  if (!p._dsb) { const g = n => p.model && p.model.getObjectByName('mixamorig' + n);
+    p._dsb = [B.spine, B.spine2, B.neck, g('RightShoulder'), B.rArm, B.rFore, B.rHand, g('LeftShoulder'), B.lArm, B.lFore, B.lHand].filter(Boolean); }
+  const bs = p._dsb;
+  if (!p._dsq) { p._dsq = bs.map(b => b.quaternion.clone()); if (B.hips) p._dsHp = B.hips.position.clone(), p._dsHq = B.hips.quaternion.clone(); return; }
+  // v4a: softer arm filter for the first ~0.3 s of the flight (the takeoff arm swing stepped the hand 15-18 cm a frame
+  // relative to the body); full rate again by the reach/hang so the rim timing is unchanged.
+  const ph = on && p.sd ? p.sd.phase : null;
+  if (ph === 'fly') p._dsFly = (p._dsFly || 0) + dt; else p._dsFly = ph === 'gather' ? 0 : 9;
+  const rate = p._dsFly < 0.45 ? lerp(5.5, 13, clamp(p._dsFly / 0.45, 0, 1)) : 13;
+  let a = 1 - Math.exp(-dt * rate);
+  if (!on) a = a + (1 - a) * (1 - p._dsTail / 0.30); // fade the filter out over the tail
+  for (let i = 0; i < bs.length; i++) { const q = p._dsq[i]; q.slerp(bs[i].quaternion, a); bs[i].quaternion.copy(q); }
+  // v4a: the gather->fly clip switch also snaps the hips (crouch -> extension); ease it over the takeoff only.
+  if (B.hips && p._dsHp) { const ah = p._dsFly < 0.25 ? 1 - Math.exp(-dt * lerp(9, 30, clamp(p._dsFly / 0.25, 0, 1))) : 1;
+    p._dsHp.lerp(B.hips.position, ah); p._dsHq.slerp(B.hips.quaternion, ah); B.hips.position.copy(p._dsHp); B.hips.quaternion.copy(p._dsHq); }
+  if (p.g) p.g.updateMatrixWorld(true);
+}
+// v3y: final clearance pass (after the filter): if the wrist / forearm / palm of a dunking hand would touch the rim ring, rim bracket
+// or glass, re-aim that arm at a point pushed out along the clearance gradient. Weight grows with the violation (continuous, no snap).
+const _dcAx = new THREE.Vector3();
+function dunkClear(p) {
+  if (p.state !== 'dunk' || !p.sd || !p.sd.bb || p.sd.phase === 'gather') return;
+  if (!p._dcl) { p._dcl = {}; for (const h of [-1, 1]) { const hb = h < 0 ? p.bones.rHand : p.bones.lHand, fingers = [], knuck = [];
+      if (hb) hb.traverse(o => { if (o === hb) return; if (/(Thumb|Index|Middle|Ring|Pinky)1$/.test(o.name)) knuck.push(o); else if (/(Thumb|Index|Middle|Ring|Pinky)[2-4]$/.test(o.name)) fingers.push(o); });
+      // skinned arm vertices (dominant bone = this forearm/hand/finger), thinned to ~150 per hand, for the mesh-level clearance pass
+      const verts = [], side = h < 0 ? 'Right' : 'Left';
+      p.model.traverse(o => { if (!o.isSkinnedMesh || !o.geometry.attributes.skinIndex || /jersey|short/i.test(o.name)) return;
+        const si = o.geometry.attributes.skinIndex, sw = o.geometry.attributes.skinWeight, bn = o.skeleton.bones, c = [];
+        for (let i = 0; i < si.count; i++) { let best = 0, bw = -1; for (let k = 0; k < 4; k++) { const w = sw.getComponent(i, k); if (w > bw) { bw = w; best = si.getComponent(i, k); } }
+          if (bw > 0.5 && bn[best] && bn[best].name.indexOf(side) >= 0 && /(ForeArm|Hand)/.test(bn[best].name)) c.push(i); }
+        const st = Math.max(1, Math.floor(c.length / 150)), idx = []; for (let i = 0; i < c.length; i += st) idx.push(c[i]); if (idx.length) verts.push([o, idx]); });
+      p._dcl[h] = { fore: h < 0 ? p.bones.rFore : p.bones.lFore, hand: hb, fingers, knuck, verts }; } }
+  rimClrBegin(p.team);
+  for (const hand of [-1, 1]) {
+    const D = p._dcl[hand]; if (!D.fore || !D.hand) continue;
+    for (let it = 0; it < 6; it++) {
+      D.hand.updateMatrixWorld(true); D.hand.getWorldPosition(_v2); D.fore.getWorldPosition(_v3); let worst = 9, gx = 0, gy = 0, gz = 0, px = 0, py = 0, pz = 0;
+      // f = how much of a push at the wrist moves this probe (the wrist moves 1:1, the mid-forearm about half)
+      const chk = (pt, r, f) => { let c = rimClr(p.team, pt, r, _sv), x = _sv.x, y = _sv.y, z = _sv.z;
+        if (_rcp.y < 0.01 && _rcp.y > -0.6) { const rh = Math.hypot(_rcp.x, _rcp.z) || 1e-6, cn = rh - RIM_R - r * 0.4; if (cn < c) { c = cn; if (rh > 0.05) { x = _rcp.x / rh; z = _rcp.z / rh; } else { x = -Math.sign(hoopParts[p.team].s); z = 0; } y = 0; } } // inside the net volume below the rim
+        c = (c - 0.014) / f + 0.014; if (c < worst) { worst = c; gx = x; gy = y; gz = z; px = pt.x; py = pt.y; pz = pt.z; } };
+      for (const t of [1, 0.8, 0.6, 0.4, 0.2]) { _v1.copy(_v3).lerp(_v2, t); chk(_v1, 0.048, Math.max(0.35, t)); }
+      for (const o of D.knuck) { o.getWorldPosition(_v1); chk(_v1, 0.030, 1); }
+      for (const o of D.fingers) { o.getWorldPosition(_v1); chk(_v1, 0.016, 1); }
+      for (const [mo, idx] of D.verts) { mo.updateWorldMatrix(true, false); mo.skeleton.update(); for (const i of idx) { mo.getVertexPosition(i, _v1); _v1.applyMatrix4(mo.matrixWorld); chk(_v1, 0.006, 1); } }
+      if (worst >= 0.014) break;
+      const wgt = clamp((0.014 - worst) / 0.02, 0.6, 1), dd = Math.min(0.25, 0.024 - worst);
+      _d1.set(_v2.x + gx * dd, _v2.y + gy * dd, _v2.z + gz * dd); ikArm2(p, hand, _d1, wgt, dunkPole(p, hand, _dpV));
+    }
+    armHand(p, hand, null, 0, 45); // v3z: re-apply the wrist/hand-twist limits after the smoothing + clearance passes
+  }
+  _rcLive = -1;
+}
 function animatePlayer(p, dt) {
   blendLocomotion(p, dt);
   p.g.position.set(p.pos.x, p.y, p.pos.z); p.g.rotation.y = p.face;
-  posePlayer(p, dt);
+  posePlayer(p, dt); dunkSmooth(p, dt); dunkClear(p); dunkArmFade(p, dt);
 }
 
 // ------------------------------------------------------------------ ball
@@ -4774,6 +5548,9 @@ function releaseShot(p) {
     if (!(hd < 1.15 && _v2.y > (p.y || 0) + 1.15)) {
       const dx = HOOP[p.team].x - p.pos.x, dz = HOOP[p.team].z - p.pos.z, dl = Math.hypot(dx, dz) || 1;
       ball.pos.set(p.pos.x + dx / dl * 0.22, (p.y || 0) + (p.H || 2) * 0.92 + 0.12, p.pos.z + dz / dl * 0.22);
+    } else if (Math.hypot(ball.pos.x - _v2.x, ball.pos.y - _v2.y, ball.pos.z - _v2.z) < 0.45 && ball.pos.y > (p.y || 0) + 1.0) {
+      // v4a: launch from where the ball is drawn in the hands (it used to snap to the hand bone + 4 cm: a 17-58 cm
+      // one-frame jump on layups right at release).
     } else {
       ball.pos.copy(_v2);
       ball.pos.y += 0.04;
@@ -4845,12 +5622,16 @@ function startDunk(p) {
   const dir = V3(H.x - p.pos.x, 0, H.z - p.pos.z); const dl = Math.max(0.2, dir.length()); dir.multiplyScalar(1 / dl);
   const sp = Math.hypot(p.vel.x, p.vel.z), cov = contest(p);
   const fin = pickFinish(p, !!(p.intent && p.intent.turbo) || p.onFire);
-  const style = (fin && fin.kind === 'dunk') ? fin.style : 'power';
+  let style = (fin && fin.kind === 'dunk') ? fin.style : 'power';
+  if (typeof BB !== 'undefined' && BB.dunk && /windmill|360/.test(String(style))) style = 'power'; // v3x: the Rohr slam take drives every dunk (procedural windmill/360 popped the arms in the hang)
   const twoHand = fin ? !!fin.twoHand : (style === 'power');
   const PG = G;
-  const yEnd = Math.max(0.28, RIM_Y + 0.10 - p.H * 1.20);
-  const gather = clamp(0.36 + clamp((sp - 3) / 8, 0, 1) * 0.10, 0.36, 0.50);
-  const end = V3(H.x, 0, H.z).addScaledVector(dir, style === 'reverse' ? 0.08 : -0.38);
+  const BBD = typeof BB !== 'undefined' && !!BB.dunk;
+  // v3x: true slam — shoulder sits ~1.61 m above the feet and the wrist ~0.58 m above the shoulder with the arm up-forward,
+  // so the jump apex must reach ≈ rim + 0.16 − 2.19 m for the ball to be carried OVER the rim (≈3.25 m).
+  const yEnd = BBD ? clamp(RIM_Y + 0.31 - 2.19 * (p.H / 1.98), 0.80, 1.24) : Math.max(0.28, RIM_Y + 0.10 - p.H * 1.20);
+  let gather = BBD ? 0.44 : clamp(0.36 + clamp((sp - 3) / 8, 0, 1) * 0.10, 0.36, 0.50); // v3x: Rohr take plays near 1.3x, not 1.9x (no arm-swing pops)
+  const end = V3(H.x, 0, H.z).addScaledVector(dir, style === 'reverse' ? 0.08 : (BBD ? -0.52 : -0.38)); // v3x: hips 0.52 m in front → the reaching hand is over the front of the cylinder at the apex
   const remain = Math.hypot(end.x - p.pos.x, end.z - p.pos.z);
   const keep = clamp(0.72 + p.r.dunk * 0.10, 0.7, 0.88);
   let flySp = clamp(sp * keep, 2.2, 6.2);
@@ -4860,7 +5641,7 @@ function startDunk(p) {
   const apexCap = (p.onFire || p.r.dunk > 0.88)
     ? clamp(0.80 + (p.r.dunk - 0.80) * 1.0, 0.80, 1.00)
     : clamp(0.50 + p.r.dunk * 0.25, 0.50, 0.75);
-  const vyMax = jumpSpeedForApex(apexCap);
+  const vyMax = jumpSpeedForApex(BBD ? yEnd : apexCap);
   let vy = (yEnd + 0.5 * PG * flyT * flyT) / flyT;
   if (vy > vyMax) {
     const disc = vyMax * vyMax - 2 * PG * yEnd;
@@ -4875,10 +5656,13 @@ function startDunk(p) {
     const need = remain / Math.max(flyT, 0.22);
     flySp = clamp(need, 2.2, 6.4);
   }
-  const pr = shotChance(p, 'dunk', 'good');
+  if (BBD) { vy = jumpSpeedForApex(yEnd); flyT = vy / PG; gather = clamp(remain / 6.2 - flyT, gather, 0.80); } // v3x: long take-offs gather longer instead of falling short of the rim
+  flySp = clamp(remain / Math.max(0.3, flyT + gather), 1.2, 6.4); // v3w: gather + flight both travel at the drift speed → arrive at the rim at u=1 (was overshooting ~1.3 m past the hoop and throwing from behind)
+  let pr = shotChance(p, 'dunk', 'good');
+  if (p._dunkBtn && isHumanUser(p)) pr = 1; // v3x: DUNK-button dunks are a guaranteed make (EASY)
   const make = Math.random() < pr;
   p.state = 'dunk'; p.st = 0;
-  p.sd = { start: p.pos.clone(), end, gather, flyT, yEnd, vy, style, twoHand, phase: 'gather', face: Math.atan2(dir.x, dir.z), blocked: false, make, takeoffFoot: twoHand ? 0 : -p.hand, kneeSide: p.hand, kind: 'dunk', contest0: cov, step1: false, step2: false };
+  p.sd = { start: p.pos.clone(), end, gather, flyT, yEnd, vy, style, twoHand, phase: 'gather', face: Math.atan2(dir.x, dir.z), blocked: false, make, takeoffFoot: twoHand ? 0 : -p.hand, kneeSide: p.hand, kind: 'dunk', contest0: cov, step1: false, step2: false, bb: BBD && style !== 'reverse' };
   if (style === 'reverse') p.sd.face += Math.PI * 0.55;
   p.poseT.dunk = 1; p.poseT.dribble = 0;
   p.liveDribble = false; p.gathering = true; p.gatherSteps = sp > 1.6 ? 1 : 0; p.strideAcc = 0;
@@ -4919,7 +5703,7 @@ function updateDunk(p, dt) {
     if (s.drift) { p.vel.x = damp(p.vel.x, s.drift.x, 8, dt); p.vel.z = damp(p.vel.z, s.drift.z, 8, dt); }
     p.face = damp(p.face, angWrap(p.face, s.face), 10, dt);
     // hooper36: visible load — the crouch deepens into the last step (~22 cm at g≈0.6), back to 0 at takeoff (continuous)
-    p.pivot.position.y = -(0.14 + 0.14 * g) * Math.sin(g * Math.PI);
+    p.pivot.position.y = (p._bbFull ? 0 : 1) * -(0.14 + 0.14 * g) * Math.sin(g * Math.PI); // v3v: Rohr takes carry their own crouch
     if (!s.step1 && g > 0.28) { s.step1 = true; p.planted = true; p.plantT = 0.10; p.gatherSteps = Math.max(p.gatherSteps || 0, 1); }
     if (!s.step2 && g > 0.68) { s.step2 = true; p.planted = true; p.plantT = 0.12; p.gatherSteps = Math.max(p.gatherSteps || 0, 2); }
     p.pos.addScaledVector(p.vel, dt);
@@ -4928,6 +5712,10 @@ function updateDunk(p, dt) {
       if (s.drift) { p.vel.x = s.drift.x; p.vel.z = s.drift.z; }
     }
   } else if (s.phase === 'fly') {
+    if (s.bb) { // v3y: arrive over the take-off point at the apex and stop there (no drifting through/under the hoop while the arm works)
+      const uq = (p.st - (s.fly0 || 0)) / Math.max(0.2, s.flyT || 0.5), kb = clamp((uq - 0.45) / 0.35, 0, 1), tr = Math.max(0.07, (1.0 - uq) * (s.flyT || 0.5));
+      const dvx = uq < 1 ? (s.end.x - p.pos.x) / tr : 0, dvz = uq < 1 ? (s.end.z - p.pos.z) / tr : 0, bl = kb * (1 - Math.exp(-14 * dt));
+      p.vel.x += (dvx - p.vel.x) * bl; p.vel.z += (dvz - p.vel.z) * bl; if (uq >= 1) { p.vel.x *= Math.exp(-9 * dt); p.vel.z *= Math.exp(-9 * dt); } }
     p.vy -= PG * dt; p.y += p.vy * dt; p.pos.addScaledVector(p.vel, dt);
     const u = clamp((p.st - (s.fly0 || 0)) / Math.max(0.2, s.flyT || 0.5), 0, 1);
     p.face = s.face + (s.style === '360' ? u * Math.PI * 2 : 0);
@@ -4936,22 +5724,35 @@ function updateDunk(p, dt) {
     const H = HOOP[p.team];
     const hd = Math.hypot(p.pos.x - s.end.x, p.pos.z - s.end.z);
     const handY = p.y + p.H * 1.20;
-    if (!s.blocked && (u >= 1 || (hd < 0.38 && handY >= RIM_Y - 0.12 && p.vy <= 1.4))) { s.phase = 'slam'; s.st0 = p.st; slam(p); }
+    const uR = (p.st - (s.fly0 || 0)) / Math.max(0.2, s.flyT || 0.5);
+    if (s.bb && p._ikShort && p._ikShort.lengthSq() > 1e-6) { const k = 1 - Math.exp(-14 * dt), sh = p._ikShort; s._rs = s._rs || 0; // v3z: short arm → bring the body to the rim (≤0.30 m), never stretch the arm
+      if (s._rs < 0.30) { p.pos.x += sh.x * k; p.pos.z += sh.z * k; p.y += Math.max(0, sh.y) * k; s._rs += Math.hypot(sh.x, sh.y, sh.z) * k; } }
+    if (s.bb) { if (!s.blocked && ((uR >= 0.90 && ball.pos.y > RIM_Y + 0.14 && Math.hypot(ball.pos.x - H.x, ball.pos.z - H.z) < 0.11) || uR >= 1.30)) { s.phase = 'slam'; s.st0 = p.st; s.yHang0 = p.y; slam(p); } }
+    else if (!s.blocked && (u >= 1 || (hd < 0.38 && handY >= RIM_Y - 0.12 && p.vy <= 1.4))) { s.phase = 'slam'; s.st0 = p.st; slam(p); }
     if (p.y <= 0 && s.phase === 'fly') { p.y = 0; p.vy = 0; s.phase = 'drop'; s.st0 = p.st; }
   } else if (s.phase === 'catch') {
     if (p.st > 0.13) { if (ball.owner === p) { slam(p); p.st = 0; s.st0 = 0; } else { s.phase = 'drop'; p.vy = 0; } }
   } else if (s.phase === 'hang') {
+    if (s.bb && p._ikShort && p._ikShort.lengthSq() > 1e-6) { const k = 1 - Math.exp(-14 * dt), sh = p._ikShort; s._rs = s._rs || 0;
+      if (s._rs < 0.40) { p.pos.x += sh.x * k; p.pos.z += sh.z * k; s.yHang0 = (s.yHang0 || p.y) + Math.max(0, sh.y) * k; s._rs += Math.hypot(sh.x, sh.y, sh.z) * k; } }
     p.vel.x *= 1 - 6 * dt; p.vel.z *= 1 - 6 * dt;
-    p.y = damp(p.y, s.yEnd || p.y, 10, dt);
+    p.y = s.bb ? damp(p.y, Math.max(0.55, (s.yHang0 || p.y) - 0.16), 6, dt) : damp(p.y, s.yEnd || p.y, 10, dt);
+    if (s.bb && typeof rimHold === 'function') rimHold(p.team, 0.55);
+    if (s.bb) { const H = HOOP[p.team], ox = p.pos.x - H.x, oz = p.pos.z - H.z, ol = Math.hypot(ox, oz) || 1, tR = Math.min(ol, 0.44), k = 1 - Math.exp(-7 * dt);
+      p.pos.x += (H.x + ox / ol * tR - p.pos.x) * k; p.pos.z += (H.z + oz / ol * tR - p.pos.z) * k; } // v3x: pull into the rim so the hanging hand can reach it
     // Brief rim-touch, not a 0.44s arcade hang. Drop under real gravity.
-    if (p.st - s.st0 > (s.twoHand ? 0.34 : 0.24) + 0.18) { s.phase = 'drop'; p.vy = -0.35; clearDunkCam(); } // hooper36: +0.18 s hang (after the make is decided)
+    if (p.st - s.st0 > (s.bb ? (s.twoHand ? 0.30 : 0.26) : (s.twoHand ? 0.34 : 0.24) + 0.18)) { s.phase = 'drop'; p.vy = s.bb ? -0.15 : -0.35; clearDunkCam(); } // v3z: bb hang 0.26-0.30 s, then let go // hooper36: +0.18 s hang (after the make is decided)
   } else if (s.phase === 'drop') {
+    if (s.bb) { const H = HOOP[p.team], ox = p.pos.x - H.x, oz = p.pos.z - H.z, ol = Math.hypot(ox, oz) || 1, k = 1 - Math.exp(-5 * dt), tR = Math.max(ol, 0.70);
+      p.pos.x += (H.x + ox / ol * tR - p.pos.x) * k; p.pos.z += (H.z + oz / ol * tR - p.pos.z) * k; } // v3y: land out front, never under/through the ring
     p.vy -= G * dt; p.y += p.vy * dt; p.vel.x *= 1 - 3 * dt; p.vel.z *= 1 - 3 * dt; p.pos.addScaledVector(p.vel, dt);
     p.pivot.rotation.x = damp(p.pivot.rotation.x, 0, 8, dt);
     if (p.y <= 0) {
       p.y = 0; p.vy = 0; p.state = 'move'; p.poseT.dunk = 0; if (p.pose) p.pose.dunk = 0;
-      p.landT = 0.56; p.planted = true; p.plantT = 0.24; landDust(p);
-      if (s.make && !s.blocked && typeof startCelebrate === 'function') startCelebrate(p, 1.05);
+      if (s.bb) { p._dkFade = 0.28; p.landT = 0.30; p._landDur = 0.30; p.vel.x = 0; p.vel.z = 0; p.planted = true; p.plantT = 0.22; } // v3z: quick two-foot absorb, feet planted (no slide)
+      else { p.landT = 0.56; p.planted = true; p.plantT = 0.24; }
+      landDust(p);
+      if (s.make && !s.blocked && !s.bb && typeof startCelebrate === 'function') startCelebrate(p, 1.05); // v3z: bb dunks go straight back into play (no fist-pump hold)
     }
   }
 }
@@ -4960,13 +5761,39 @@ function slam(p) {
   const make = !s || s.make !== false;
   ball.owner = null; ball.state = 'air';
   // Release from the shooting hand along a short arc into the rim — never teleport the ball to the hoop.
-  if (typeof p.handPos === 'function') p.handPos(_v1, (s && s.twoHand) ? 0 : (p.hand || -1));
+  if (s && s.bb && make) { /* v3x: keep the held ball's own position/velocity */ }
+  else { if (typeof p.handPos === 'function') p.handPos(_v1, (s && s.twoHand) ? 0 : (p.hand || -1));
   else _v1.set(p.pos.x, (p.y || 0) + p.H * 1.15, p.pos.z);
-  ball.pos.copy(_v1); if (ball.prev) ball.prev.copy(ball.pos);
+  ball.pos.copy(_v1); if (ball.prev) ball.prev.copy(ball.pos); }
   const T = 0.12;
   if (make) {
     // Short throw from the hand through the hoop center; skip rim bounce so the ball isn't deflected mid-arc.
-    ball.vel.set((H.x - ball.pos.x) / T, (RIM_Y + 0.04 - ball.pos.y) / T + 0.5 * G * T, (H.z - ball.pos.z) / T);
+    // v3w: the throw must come DOWN through the cylinder (the score check needs a downward rim-plane crossing).
+    // Hand above the rim → flush it down through the centre; hand still below → a short up-and-in over the front
+    // rim that drops through the centre (released from the hand, no teleport).
+    const y0 = ball.pos.y;
+    if (s && s.bb) {
+      // v3x: release from where the ball already is with its own velocity (no teleport), then a C1 Hermite path that
+      // whips it down through the centre of the cylinder; physics takes over below the rim with the end velocity.
+      const v0 = ball.vel.clone(); if (v0.length() > 9) v0.setLength(9);
+      { const dh = Math.hypot(H.x - ball.pos.x, H.z - ball.pos.z), vh = Math.hypot(v0.x, v0.z), cap = 2.6 * Math.max(dh, 0.05) / 0.17; if (vh > cap) { v0.x *= cap / vh; v0.z *= cap / vh; }
+        const cx = (H.x - ball.pos.x) / (dh || 1), cz = (H.z - ball.pos.z) / (dh || 1), vin = v0.x * cx + v0.z * cz; if (vin < 0) { v0.x -= vin * cx; v0.z -= vin * cz; } } // v3y: no horizontal overshoot past the centre
+      if (ball.pos.y < RIM_Y + 0.07) ball.pos.y = Math.min(RIM_Y + 0.07, ball.pos.y + 0.05); // must start above the rim plane
+      ball._slam = { t: 0, T: 0.24, p0: ball.pos.clone(), v0, p1: V3(H.x, RIM_Y - 0.32, H.z), v1: V3(v0.x * 0.15, -5.2, v0.z * 0.15) };
+      ball.vel.copy(v0);
+    } else if (y0 > RIM_Y + 0.10) ball.vel.set((H.x - ball.pos.x) / T, (RIM_Y - 0.30 - y0) / T + 0.5 * G * T, (H.z - ball.pos.z) / T);
+    else {
+      // v3w: pick the lowest arc whose path clears the front rim (ball centre ≥ rim + 0.15 where it crosses r = 0.37 m)
+          const hs = Math.hypot(H.x - ball.pos.x, H.z - ball.pos.z);
+          let yA = Math.max(y0, RIM_Y) + 0.30, vy = 0, Tc = 1;
+          for (let k = 0; k < 16; k++, yA += 0.06) {
+            vy = Math.sqrt(2 * G * (yA - y0)); Tc = vy / G + Math.sqrt(2 * (yA - RIM_Y + 0.02) / G);
+            if (hs <= 0.37) break;
+            const tx = Tc * (hs - 0.37) / hs;
+            if (y0 + vy * tx - 0.5 * G * tx * tx >= RIM_Y + 0.15) break;
+          }
+      ball.vel.set((H.x - ball.pos.x) / Tc, vy, (H.z - ball.pos.z) / Tc);
+    }
     ball._slamThru = true;
   } else {
     const away = V3(p.pos.x - H.x, 0, p.pos.z - H.z); if (away.lengthSq() < 1e-4) away.set(0, 0, 1); away.normalize();
@@ -6340,8 +7167,9 @@ function jump(p, why) {
       chase = same > 0.6 && behind;
     }
     p.blockKind = chase ? 'chase' : 'swat';
-    const keep = chase ? 0.55 : 0.15;
-    p.vel.x *= keep; p.vel.z *= keep;
+    // r1: the takeoff plant bleeds speed over ~0.1 s (was a one-step cut to 15% — a running shot-blocker froze in mid-air)
+    const keep = chase ? 0.62 : 0.32;
+    retargetVel(p, p.vel.x * keep, p.vel.z * keep, 0.10);
   }
 }
 
@@ -6468,7 +7296,7 @@ function stepPlayer(p, dt) {
       } else {
         p.vel.multiplyScalar(1 - (s.jumpStop ? 11 : 7) * dt);
       }
-      p.pivot.position.y = -(s.jumpStop ? 0.18 : 0.16) * Math.sin(g * Math.PI);
+      p.pivot.position.y = (p._bbFull ? 0 : 1) * -(s.jumpStop ? 0.18 : 0.16) * Math.sin(g * Math.PI); // v3v: Rohr takes carry their own crouch
       if (finish) {
         if (!s.step1 && g > 0.28) { s.step1 = true; p.planted = true; p.plantT = 0.10; p.gatherSteps = Math.max(p.gatherSteps || 0, 1); if (s.style === 'euro' && s.euroSide) { p.vel.x += s.euroSide.x * 1.6; p.vel.z += s.euroSide.z * 1.6; } }
         if (!s.step2 && g > 0.68) { s.step2 = true; p.planted = true; p.plantT = 0.12; p.gatherSteps = Math.max(p.gatherSteps || 0, 2); }
@@ -6495,7 +7323,10 @@ function stepPlayer(p, dt) {
   const inp = p.intent;
   let mx = inp.x, mz = inp.z;
   if (p.id !== game.userIdx || game.autoplay || (inp.idle > 0.35 && !p.hasBall)) {
-    const ct = aiCommitTarget(p, dt);
+    let ct = aiCommitTarget(p, dt);
+    // v4a: off-ball detour — a player pinned against the paint/baseline crowd on the way to a far spot (glitch 'stuck':
+    // dT 10-14 m, circling in place for 2+ s) runs up around the lane first.
+    if (p._detour) { const dd = p._detour; if (simTime > dd.until || Math.hypot(dd.x - p.pos.x, dd.z - p.pos.z) < 0.7 || p.hasBall || p.ai.def) p._detour = null; else ct = dd; }
     _des.set(ct.x - p.pos.x, 0, ct.z - p.pos.z); const dl = _des.length();
     const f = clamp(dl / 1.8, 0, 1); if (dl > 0.05) _des.multiplyScalar(f / dl); else _des.set(0, 0, 0);
     mx = _des.x; mz = _des.z;
@@ -6565,9 +7396,14 @@ function stepPlayer(p, dt) {
           p._escVec = cands[bestIdx];
           p._escLastT = simTime;
           p._escT = longStall ? 1.20 : 0.88; p.plantT = 0; p.planted = false; p._transTurn = null;
+          if (longStall && dT > 2.5 && !p.ai.def && !p.hasBall && Math.abs(p.pos.x) > PAINT_X0 - 1.6) {
+            const sgx = Math.sign(p.pos.x) || 1; p._detour = { x: sgx * (PAINT_X0 - 1.4), z: clamp(p.pos.z * 0.5 + tt.z * 0.5, -HW + 1.0, HW - 1.0), until: simTime + 1.8 };
+            p._escT = 0.25;
+          }
           const evx = p._escVec[0], evz = p._escVec[1];
-          if (longStall) { p.vel.x = evx * 2.4; p.vel.z = evz * 2.4; p.bumpT = 0; }
-          else { p.vel.x += evx * 1.4; p.vel.z += evz * 1.4; }
+          // r1: peel out over ~0.15 s instead of a one-step velocity snap (read as a sideways jerk)
+          if (longStall) { retargetVel(p, evx * 2.4, evz * 2.4, 0.15); p.bumpT = 0; }
+          else pushImpulse(p, evx * 1.4, evz * 1.4, 0.12);
           // Failsafe just before the 2s stuck gate: ease 0.48 m after collide so the pack cannot undo it
           // in the same step. Per-step 0.045 keeps 4 substeps (simulate 1/30) under the 0.55 m teleport cap.
           if (longStall) {
@@ -6613,8 +7449,9 @@ function stepPlayer(p, dt) {
   // v2: transition retreat — defenders (both teams, AI only) get back at a real sprint (~7 m/s), no jog cap / pace damping.
   const ownHr = HOOP[opp(p.team)];
   // v2n: sprint until ~3.5 m goal-side of the ball (was: only while still behind it → jogged once level with the dribbler)
+  // v4a: also keep sprinting until back in our own half (was: stopped once 3.5 m ahead of the ball, then jogged)
   const retreatNow = !!(defendingNow && game.state === 'play' && p.state === 'move' && (game.possT || 0) < 6.0 && dist2(p.pos, ownHr) > 6.5
-    && !(p.id === game.userIdx && !game.autoplay) && dist2(p.pos, ownHr) > dist2(ball.pos, ownHr) - 3.5 && dist2(p.pos, ball.pos) > 2.5
+    && !(p.id === game.userIdx && !game.autoplay) && (dist2(p.pos, ownHr) > dist2(ball.pos, ownHr) - 3.5 || Math.sign(p.pos.x || 1) !== Math.sign(ownHr.x || 1)) && dist2(p.pos, ball.pos) > 2.5
     && dist2(p.ai.t, p.pos) > 1.2);
   p._retreat = retreatNow;
   const jogCap = 4.00 + p.r.speed * 1.00; // hooper35: real NBA jog ~4–5 m/s
@@ -6626,7 +7463,7 @@ function stepPlayer(p, dt) {
   if (p.move && (p.move.type === 'hesi' || p.move.type === 'pace') && !p.move.burst) maxS *= p.move.type === 'pace' ? 0.32 : 0.22;
   // hooper35: keep it easy at NBA pace — the CPU team runs a step slower than the user's AI teammates.
   { const uq = players[game.userIdx]; maxS *= (p.id === game.userIdx && !game.autoplay) ? PACE_USER : (uq && p.team !== uq.team ? PACE * PACE_CPU : PACE); }
-  if (retreatNow) { const uq = players[game.userIdx], cpu = uq && p.team !== uq.team; maxS = Math.max(maxS, Math.min(sprintCap, cpu ? 6.9 : 7.3) * (0.90 + 0.10 * stam)); }
+  if (retreatNow) { const uq = players[game.userIdx], cpu = uq && p.team !== uq.team; maxS = Math.max(maxS, Math.min(sprintCap, 7.3) * (0.90 + 0.10 * stam)); } // v4a: honest get-back — the CPU sprints back as hard as the user's team (was 6.9)
   if (p.landT > 0) { p.landT -= dt; maxS *= lerp(1, 0.48, clamp(p.landT / 0.34, 0, 1)); }
   if (p.stumbleT > 0) { p.stumbleT -= dt; maxS *= 0.22; }
   if (p.biteT > 0) { p.biteT -= dt; maxS *= 0.5; }
@@ -6954,6 +7791,23 @@ function stepPlayer(p, dt) {
   if (useTurbo && cs > 1 && !p.onFire) { p.turbo = Math.max(0, p.turbo - 0.32 * dt); p.fatigue = Math.min(1, (p.fatigue || 0) + 0.05 * dt); }
   else { p.turbo = Math.min(1, p.turbo + 0.17 * dt); p.fatigue = Math.max(0, (p.fatigue || 0) - 0.06 * dt); }
   if (p.onFire) { p.turbo = 1; p.fatigue = Math.max(0, (p.fatigue || 0) - 0.1 * dt); }
+  // v4a RESPONSIVE: the human's locomotion tracks the stick directly — ~90% of the target velocity in ~0.11 s (start, stop,
+  // change of direction), accel capped at 38 m/s²; full stick isn't held back while the body turns (dirMax face penalty). The AI keeps the physical accel model above.
+  if (isHumanUser(p) && !game.autoplay && !air && p.state === 'move' && !p.move && !p._mcTurn && !(p.pivotOn && !p.liveDribble) && !((p.stumbleT || 0) > 0)) {
+    const fsc = Math.max(dirMax, maxS * 0.94) / Math.max(0.1, dirMax), tsp = want > 0.05 ? (spdCap > 3.4 ? Math.min(maxS, (useTurbo || trans || retreatNow) && !(want <= 0.82) && spdCap >= dirMax - 1e-6 ? spdCap * fsc : lerp(Math.min(dirMax, 3.4), dirMax * fsc, clamp((want - 0.82) / 0.10, 0, 1))) : Math.min(spdCap, dirMax)) : 0, tspC0 = useTurbo ? tsp : Math.min(tsp, 6.0) /* v4a: snappier, not faster - no-turbo top speed stays a run */;
+    // r1: plant-and-turn — while the hips are still far off the new direction, hold the speed down until they come round
+    // (the body turns at FEEL.userFaceRate), so a cut or reversal reads as a plant instead of a sideways skate.
+    let tspC = tspC0;
+    if (FEEL.turnHoldErr > 0 && tspC > FEEL.turnHoldSpd && want > 0.05 && !p.sliding && !p.backpedaling) {
+      const ferr = Math.abs(angWrap(p.face, wantA) - p.face);
+      if (ferr > FEEL.turnHoldErr) tspC = lerp(tspC, FEEL.turnHoldSpd, clamp((ferr - FEEL.turnHoldErr) / 0.5, 0, 1));
+    }
+    const tvx = Math.sin(wantA) * tspC, tvz = Math.cos(wantA) * tspC;
+    const k = 1 - Math.exp(-dt / FEEL.userTau); let dvx = (tvx - p.vel.x) * k, dvz = (tvz - p.vel.z) * k; const dm = Math.hypot(dvx, dvz), cap = FEEL.userAccCap * dt;
+    if (dm > cap) { dvx *= cap / dm; dvz *= cap / dm; }
+    p.vel.x += dvx; p.vel.z += dvz; if (tsp === 0 && Math.hypot(p.vel.x, p.vel.z) < 0.08) p.vel.set(0, 0, 0);
+    p._uResp = true;
+  } else p._uResp = false;
   applyImpulses(p, dt);
   // Clip-driven 180/90: plant foot stays down (no ice-skate), then first stride along the new facing.
   if (p._mcTurn && p._mcTurnName) {
@@ -6977,7 +7831,7 @@ function stepPlayer(p, dt) {
   // hooper31: don't sprint sideways — hold a jog until facing catches the velocity heading (~12 deg).
   const closeStance1 = !!(p.team !== (ball.owner ? ball.owner.team : game.poss) && ball.owner && dist2(p.pos, ball.owner.pos) < 3.2 && cs < 2.3);
   p._capHeld = false;
-  if (!air && !p.sliding && !closeStance1 && !p._transTurn && !p.backpedaling && cs > 1.4 && p.state === 'move') {
+  if (!air && !p.sliding && !closeStance1 && !p._transTurn && !p.backpedaling && cs > 1.4 && p.state === 'move' && !p._uResp) { // v4a: not for the human (no speed hold while the body turns)
     const velA1 = Math.atan2(p.vel.x, p.vel.z);
     const ferr = Math.abs(angWrap(p.face, velA1) - p.face);
     if (ferr > 0.21) {
@@ -6997,7 +7851,7 @@ function stepPlayer(p, dt) {
   const toOwnDot = (ownH.x - p.pos.x) * p.vel.x + (ownH.z - p.pos.z) * p.vel.z;
   const runningBack = !!(defendingNow && dOwnH > 7.0 && cs > 1.4 && toOwnDot > cs * dOwnH * 0.45 && !(p._man === man && man && dist2(p.pos, man.pos) < 3.4));
   const ttNow = p._transTurn;
-  let faceRateLim = yawCurve(cs, p.id === game.userIdx && !game.autoplay);
+  let faceRateLim = yawCurve(cs, p.id === game.userIdx && !game.autoplay) * (p._uResp ? 2.2 : 1); // v4a: the human's body turns with the snappier velocity
   let faceK = p.sliding ? 5.2 : (cs > 3.5 ? 4.8 : 6.0);
   if (p.postUp) {
     fa = Math.atan2(p.pos.x - HOOP[p.team].x, p.pos.z - HOOP[p.team].z);
@@ -7030,7 +7884,8 @@ function stepPlayer(p, dt) {
     fa = velA;
     const ferr = Math.abs(angWrap(p.face, velA) - p.face);
     faceK = 7.4;
-    faceRateLim = Math.max(yawCurve(cs, p.id === game.userIdx && !game.autoplay), ferr > 0.26 ? 5.6 : 4.4);
+    faceRateLim = Math.max(yawCurve(cs, p.id === game.userIdx && !game.autoplay), ferr > 0.26 ? 5.6 : 4.4) * (p._uResp ? 1.8 : 1);
+    if (p._uResp && FEEL.userFaceK > 0) { faceK = FEEL.userFaceK; faceRateLim = Math.max(faceRateLim, FEEL.userFaceRate); } // r1: the human's body points where he runs
   } else if (p._capHeld && !(p.id === game.userIdx && !game.autoplay)) {
     // v2n: the sideways-sprint cap held speed at 1.55 m/s while the facing logic below kept the body on the man/ball
     // (cs < 2.2) — a deadlock: transition defenders jogged back at 1.5 m/s facing the play. Open the hips to the run.
@@ -7041,6 +7896,7 @@ function stepPlayer(p, dt) {
     fa = Math.atan2(faceT.pos.x - p.pos.x, faceT.pos.z - p.pos.z);
   } else if (cs > 0.35) {
     fa = Math.atan2(p.vel.x, p.vel.z);
+    if (p._uResp && FEEL.userFaceK > 0) { faceK = FEEL.userFaceK * 0.8; faceRateLim = Math.max(faceRateLim, FEEL.userFaceRate * 0.8); } // r1
   } else if (p.hasBall) {
     fa = Math.atan2(HOOP[p.team].x - p.pos.x, HOOP[p.team].z - p.pos.z);
   }
@@ -7174,8 +8030,8 @@ function steerAvoid(p, mx, mz) {
   for (const q of players) {
     if (q === p || q.y > 1.7) continue;
     if ((q._yieldT || 0) > simTime && isHumanUser(p)) continue; // v2y: he's clearing the lane — don't also yank the user's stick
-    const dx = q.pos.x - p.pos.x, dz = q.pos.z - p.pos.z, d = Math.hypot(dx, dz);
-    const rad = (p.radius + q.radius) * 1.0 + (p.team === q.team ? 0.70 : 0.42);
+    const dx = q.pos.x - p.pos.x, dz = q.pos.z - p.pos.z, d = Math.sqrt(dx * dx + dz * dz);
+    const rad = (p.radius + q.radius) * 1.0 + (p.team === q.team ? FEEL.avoidMate : FEEL.avoidOpp); // r1: was 0.70 / 0.42
     if (d < 0.04 || d > look + rad) continue;
     const ahead = dx * nx + dz * nz;
     if (ahead < -0.08) continue;
@@ -7185,7 +8041,7 @@ function steerAvoid(p, mx, mz) {
     const onBall = !!(p.ai && p.ai.def && q.hasBall && p.team !== q.team);
     // hooper26: lat is dot(q-p, perp), so lat>0 means q is in +perp; steer AWAY (-1) not into (+1) the obstacle!
     // Near a boundary wall, steer inward so players don't pin themselves against the sideline/baseline.
-    let side = (Math.abs(lat) < 0.14) ? ((p._stSide && (simTime - (p._stSideT || 0)) < 0.6) ? p._stSide : ((p.id & 1) ? -1 : 1)) : (lat >= 0 ? -1 : 1);
+    let side = (Math.abs(lat) < 0.22) ? /* r1: wider hysteresis (was 0.14) — side flip-flop = AI weave/jitter */ ((p._stSide && (simTime - (p._stSideT || 0)) < 0.6) ? p._stSide : ((p.id & 1) ? -1 : 1)) : (lat >= 0 ? -1 : 1);
     if (Math.abs(lat) < 0.35 && (Math.abs(p.pos.z) > HW - 1.4 || Math.abs(p.pos.x) > HL - 1.4)) {
       const inw = (-nz * side) * (-p.pos.x) + (nx * side) * (-p.pos.z);
       if (inw < 0) side = -side;
@@ -7220,13 +8076,14 @@ function collide() {
   for (let it = 0; it < ITER; it++) {
   for (let i = 0; i < players.length; i++) for (let j = i + 1; j < players.length; j++) {
     const a = players[i], b = players[j];
-    const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d = Math.hypot(dx, dz) || 1e-6;
+    const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d = Math.sqrt(dx * dx + dz * dz) || 1e-6;
+    if (d > 1.6) continue; // r1: nothing can touch past 1.6 m (cheap early-out; 6 passes x 45 pairs x 120 Hz)
     const solid = a.team !== b.team && (((a.screen || 0) > 0 || (b.screen || 0) > 0 || (a.boxOut || 0) > 0 || (b.boxOut || 0) > 0 || a.postUp || b.postUp));
     const mate = a.team === b.team;
-    const shA = Math.max(a.radius, 0.40) * 1.16, shB = Math.max(b.radius, 0.40) * 1.16;
+    const shA = Math.max(a.radius, FEEL.bodyR) * FEEL.bodyK, shB = Math.max(b.radius, FEEL.bodyR) * FEEL.bodyK; // r1: was max(r,0.40)*1.16
     const R0 = shA + shB + SKIN;
     const unstick = (a._unstuckT || 0) > 0 || (b._unstuckT || 0) > 0;
-    const R = (mate && !unstick) ? Math.max(R0, 1.20) : R0;
+    const R = (mate && !unstick) ? Math.max(R0, FEEL.mateGap) : R0; // r1: was 1.20
     if (d < R) {
       const nx = dx / d, nz = dz / d;
       const soft = mate && d >= (a.radius + b.radius + SKIN);
@@ -7244,7 +8101,7 @@ function collide() {
       else if (soft && typeof isHumanUser === 'function' && isHumanUser(a)) { wa = 0.15; wb = 0.85; }
       else if (soft && typeof isHumanUser === 'function' && isHumanUser(b)) { wa = 0.85; wb = 0.15; }
       else {
-        const ma = a.pd.bulk * a.H * (a.postUp ? 1.6 : 1) * (a.screen > 0 ? 3 : 1), mb = b.pd.bulk * b.H * (b.postUp ? 1.6 : 1) * (b.screen > 0 ? 3 : 1);
+        const ma = a.pd.bulk * a.H * (a.postUp ? 1.6 : 1) * (a.screen > 0 ? 3 : 1) * (a.y > 0.05 ? 5 : 1), mb = b.pd.bulk * b.H * (b.postUp ? 1.6 : 1) * (b.screen > 0 ? 3 : 1) * (b.y > 0.05 ? 5 : 1); // r1: airborne = heavy (no mid-air shove)
         wa = mb / (ma + mb); wb = 1 - wa;
       }
       // Keep the peeler's after-collide slide: push the other body, not the peeler.
@@ -7319,7 +8176,7 @@ function collide() {
         if (typeof feelContactPair === 'function') feelContactPair(a, b, nx, nz, rv, rvt, solid);
         // hooper32 contact events (residual overlap is sampled after all iterations)
         const CX = game._cx || (game._cx = { overlap: [], tunnel: 0, bounce: 0, screenThrough: 0, n: 0 });
-        if (!soft && game.state === 'play') {
+        if (METRICS && !soft && game.state === 'play') {
           CX.n++;
           if (tunneled) CX.tunnel++;
           const dvn = Math.abs((b.vel.x - a.vel.x) * nx + (b.vel.z - a.vel.z) * nz - rv);
@@ -7338,12 +8195,12 @@ function collide() {
     if (v2 > cap * cap) { const k = cap / Math.sqrt(v2); p.vel.x *= k; p.vel.z *= k; }
   }
   for (const p of players) { p.pos.x = clamp(p.pos.x, -HL - 0.5, HL - 0.3 * 0 + 0.5); p.pos.z = clamp(p.pos.z, -HW - 0.5, HW + 0.5); if (p.hasBall) { p.pos.x = clamp(p.pos.x, -HL + 0.3, HL - 0.3); p.pos.z = clamp(p.pos.z, -HW + 0.3, HW - 0.3); } }
-  if (game.state === 'play') {
+  if (METRICS && game.state === 'play') {
     const CX = game._cx || (game._cx = { overlap: [], tunnel: 0, bounce: 0, screenThrough: 0, n: 0 });
     for (let i = 0; i < players.length; i++) for (let j = i + 1; j < players.length; j++) {
       const a = players[i], b = players[j];
       if (a.team === b.team) continue;
-      const shA = Math.max(a.radius, 0.40) * 1.16, shB = Math.max(b.radius, 0.40) * 1.16;
+      const shA = Math.max(a.radius, FEEL.bodyR) * FEEL.bodyK, shB = Math.max(b.radius, FEEL.bodyR) * FEEL.bodyK; // r1: was max(r,0.40)*1.16
       const R = shA + shB + 0.006;
       const d = Math.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z);
       if (d < R && CX.overlap.length < 80000) CX.overlap.push(R - d);
@@ -7351,6 +8208,24 @@ function collide() {
   }
 }
 
+// r1: ball contact friction (hollow sphere, I = 2/3 m r²). n = unit contact normal pointing at the ball centre,
+// vnIn = normal speed before the bounce (≤ 0). The tangential impulse removes contact-point slip, capped by Coulomb
+// friction, and trades spin for speed the way a real ball does: backspin checks up off the floor and drops off the
+// glass, topspin kicks forward. (v4a added spin with the wrong sign — a backspun miss shot forward on its bounce.)
+const _bcN = V3(), _bcC = V3(), _bcP = V3();
+function ballContactFriction(n, vnIn, mu) {
+  // contact-point velocity: v + ω × (−r n)
+  _bcC.copy(ball.spin).cross(_bcN.copy(n).multiplyScalar(-BALL_R)).add(ball.vel);
+  _bcC.addScaledVector(n, -_bcC.dot(n)); // tangential slip
+  const slip = _bcC.length(); if (slip < 1e-4) return;
+  const maxP = mu * Math.abs(vnIn) * 1.8; // (1 + e) |vn|, e ≈ 0.8
+  _bcP.copy(_bcC).multiplyScalar(-1 / 2.5); // impulse that stops the slip (effective mass 2/5 for a hollow sphere)
+  const pl = _bcP.length(); if (pl > maxP) _bcP.multiplyScalar(maxP / pl);
+  ball.vel.add(_bcP);
+  // Δω = −(3 / 2r) (n × P)
+  ball.spin.addScaledVector(_bcN.copy(n).cross(_bcP), -1.5 / BALL_R);
+}
+const _UP = V3(0, 1, 0);
 function stepBall(dt) {
   ball.prev.copy(ball.pos);
   if (ball.restrictT > 0) { ball.restrictT -= dt; if (ball.restrictT <= 0) ball.restrict = -1; }
@@ -7368,11 +8243,20 @@ function stepBall(dt) {
         ball.pos.lerp(_v1, Math.min(1, dt * 28));
         if (ball.prev) ball.prev.copy(ball.pos);
       } else {
-        o.bones.rHand.getWorldPosition(_v1); o.bones.lHand.getWorldPosition(_v2); _v1.add(_v2).multiplyScalar(0.5); o.fwd(_v3); _v1.addScaledVector(_v3, 0.05); _v1.y += 0.06; ball.pos.lerp(_v1, Math.min(1, dt * 30));
+        // v3u: with the Rohr jump shot the shooting hand leads into the release (ball rides 70/30 toward it)
+        const kS = o._bbShotOn ? 0.7 : 0.5, sh = o.hand < 0 ? o.bones.rHand : o.bones.lHand, gh = o.hand < 0 ? o.bones.lHand : o.bones.rHand;
+        sh.getWorldPosition(_v1); gh.getWorldPosition(_v2); _v1.multiplyScalar(kS).addScaledVector(_v2, 1 - kS); o.fwd(_v3); _v1.addScaledVector(_v3, 0.05); _v1.y += 0.06; ball.pos.lerp(_v1, Math.min(1, dt * 30));
         if (ball.prev) ball.prev.copy(ball.pos);
       }
     }
-    else if (o.state === 'dunk' || o.state === 'oop') { o.handPos(_v1, o.sd.twoHand ? o.hand : o.hand); _v1.y += 0.04; ball.pos.copy(_v1); }
+    else if (o.state === 'dunk' || o.state === 'oop') { o.handPos(_v1, o.sd.twoHand ? o.hand : o.hand); _v1.y += 0.04;
+      if (o.sd && o.sd.bb && o.sd.phase !== 'gather') { // v3y: carried ball sits in the palm (≈8 cm along the hand), blended in so it never pops
+        const hb = o.hand < 0 ? o.bones.rHand : o.bones.lHand, m1 = hb && hb.children.find(c => /Middle1$/.test(c.name));
+        if (m1) { m1.getWorldPosition(_v2); hb.getWorldPosition(_v3); _v2.sub(_v3); const L = _v2.length() || 1; _v2.multiplyScalar(0.085 / L);
+          const kk = Math.min(1, (o.st - (o.sd.fly0 || 0)) / 0.18); _v1.y -= 0.04 * kk; _v1.addScaledVector(_v2, kk); _v1.y += 0.02 * kk; } }
+      if (o.sd && o.sd.bb && o.sd.phase !== 'gather') { // v3y: the carried ball never intersects the rim ring (continuous push-out)
+        for (let it = 0; it < 2; it++) { const c = rimClr(o.team, _v1, BALL_R, _v2); if (c < 0.012) _v1.addScaledVector(_v2, 0.012 - c); } }
+      ball.pos.copy(_v1); }
     else dribbleBall(o, dt);
     // hooper26: held-ball continuity. Move starts/ends (legs, hesi, behind), dunk/shot gathers and re-grips used to
     // snap the ball 1–1.5 m in a frame. Cap its travel at 16 m/s (a hard dribble peaks ~12); it catches up in a few frames.
@@ -7387,11 +8271,29 @@ function stepBall(dt) {
   const sub = 2, h = dt / sub;
   for (let s = 0; s < sub; s++) {
     const py = ball.pos.y;
+    if (ball._slam && !ball.owner) { // v3x: scripted slam — C1 cubic Hermite from the hand's release state through the cylinder
+      const S = ball._slam; S.t = Math.min(S.T, S.t + h); const t = S.t / S.T, t2 = t * t, t3 = t2 * t;
+      const h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + t, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+      // horizontal reaches the rim centre in the first half (ease-out, starting from the hand's velocity), the vertical
+      // whip uses the whole window → the rim-plane crossing is always near the centre of the cylinder
+      const Th = S.T * 0.72, th = Math.min(1, S.t / Th), u2 = th * th, u3 = u2 * th;
+      const g00 = 2 * u3 - 3 * u2 + 1, g10 = u3 - 2 * u2 + th, g01 = -2 * u3 + 3 * u2;
+      let nx = g00 * S.p0.x + g10 * Th * S.v0.x + g01 * S.p1.x;
+      { const bl = BOARD_X - 0.014 - BALL_R - 0.004; if (S.p1.x > 0) nx = Math.min(nx, bl); else nx = Math.max(nx, -bl); } // v3y: never through the glass
+      const ny = h00 * S.p0.y + h10 * S.T * S.v0.y + h01 * S.p1.y + h11 * S.T * S.v1.y;
+      const nz = g00 * S.p0.z + g10 * Th * S.v0.z + g01 * S.p1.z;
+      ball.vel.set((nx - ball.pos.x) / h, (ny - ball.pos.y) / h, (nz - ball.pos.z) / h); ball.pos.set(nx, ny, nz);
+      if (S.t >= S.T) { ball.vel.set(0, S.v1.y, 0); ball._slam = null; }
+    } else {
     ball.vel.y -= G * h;
     _v1.crossVectors(ball.spin, ball.vel).multiplyScalar(0.006 * h);
     ball.vel.add(_v1);
     ball.pos.addScaledVector(ball.vel, h);
     for (let k = 0; k < 2; k++) rimCollide(k);
+    // v3x: net drag — a ball dropping through the cords loses a little speed (it visibly slows in the net, then falls out)
+    for (let k = 0; k < 2; k++) { const c = HOOP[k], hr = Math.hypot(ball.pos.x - c.x, ball.pos.z - c.z);
+      if (ball.pos.y < RIM_Y - 0.02 && ball.pos.y > RIM_Y - 0.62 && hr < RIM_R && ball.vel.y < 0) { const f = Math.exp(-3.2 * h); ball.vel.x *= f; ball.vel.z *= f; ball.vel.y *= Math.exp(-1.6 * h); } }
+    }
     for (let k = 0; k < 2; k++) {
       const c = HOOP[k];
       if (py >= RIM_Y && ball.pos.y < RIM_Y && ball.vel.y < 0 && Math.hypot(ball.pos.x - c.x, ball.pos.z - c.z) < RIM_R - BALL_R * 0.88) {
@@ -7400,6 +8302,9 @@ function stepBall(dt) {
           const dx = ball.pos.x - c.x, dz = ball.pos.z - c.z, hd = Math.hypot(dx, dz) || 1e-4;
           ball.vel.x += (dx / hd) * 2.2; ball.vel.z += (dz / hd) * 2.2;
           ball.vel.y = Math.abs(ball.vel.y) * 0.35;
+          // r1: sound + rim/net motion so the rejected make reads as an in-and-out (it used to pop out of the cylinder silently)
+          if (!ball.shot.rim || !ball.shot._ioN) { AU.sfx('rim', 0.6); if (typeof rimFlex === 'function') rimFlex(k, 0.35); netKick(k, 0.5); }
+          ball.shot._ioN = (ball.shot._ioN || 0) + 1;
           ball.shot.rim = true;
         } else scored(k);
       }
@@ -7407,14 +8312,16 @@ function stepBall(dt) {
     if (ball.pos.y < BALL_R) {
       ball.pos.y = BALL_R;
       if (ball.vel.y < -0.5) { AU.sfx('bounce', clamp(-ball.vel.y / 6, 0.15, 1)); ball.groundHits++; }
-      const spinK = 0.12;
-      ball.vel.x = ball.vel.x * 0.90 + (ball.spin.z || 0) * spinK;
-      ball.vel.z = ball.vel.z * 0.90 - (ball.spin.x || 0) * spinK;
+      const vn0 = Math.min(0, ball.vel.y);
       ball.vel.y = Math.abs(ball.vel.y) < 0.55 ? 0 : -ball.vel.y * 0.81;
-      ball.spin.x += ball.vel.z * 0.35; ball.spin.z -= ball.vel.x * 0.35;
+      ballContactFriction(_UP, vn0, 0.55); // r1: was vel += spin * 0.12 with the sign flipped
       if (ball.shot) ball.shot.ground = true;
     }
-    if (ball.pos.y <= BALL_R + 0.001) { ball.vel.x *= 1 - 0.8 * h; ball.vel.z *= 1 - 0.8 * h; }
+    if (ball.pos.y <= BALL_R + 0.001) {
+      ball.vel.x *= 1 - 0.8 * h; ball.vel.z *= 1 - 0.8 * h;
+      // r1: rolling — spin settles onto the rolling rate (it used to keep its flight spin: a rolling ball spun backwards)
+      const k = 1 - Math.exp(-12 * h); ball.spin.x += (ball.vel.z / BALL_R - ball.spin.x) * k; ball.spin.z += (-ball.vel.x / BALL_R - ball.spin.z) * k; ball.spin.y *= 1 - k;
+    }
   }
   if (ball.shot) ball.shot.t += dt;
   if (ball.pass) {
@@ -7542,7 +8449,7 @@ function rimCollide(k) {
         const spinLoss = 0.06 * clamp(spinAmt / 18, 0, 1);
         const hard = (-vn) > 3.2;
         ball.vel.addScaledVector(_v2, -(1 + (hard ? 0.58 : 0.28)) * vn); ball.vel.multiplyScalar((hard ? 0.82 : 0.90) - spinLoss);
-        ball.spin.x += _v2.z * vn * 0.4; ball.spin.z -= _v2.x * vn * 0.4;
+        ballContactFriction(_v2, vn, 0.35); // r1: was spin += n × vn * 0.4 (no slip model)
         ball.vel.y -= Math.min(1.2, Math.max(0, ball.spin.length() * 0.02));
         if (ball.shot && ball.shot.make && hd < R + 0.04) {
           ball.vel.x -= (dx / hd) * 1.15; ball.vel.z -= (dz / hd) * 1.15;
@@ -7559,15 +8466,18 @@ function rimCollide(k) {
   if (Math.abs(ball.pos.z) < 0.915 + BALL_R * 0.5 && ball.pos.y > 2.9 - BALL_R && ball.pos.y < 3.97 + BALL_R && s * ball.pos.x > s * fx && s * ball.pos.x < s * fx + 0.3) {
     ball.pos.x = fx;
     if (s * ball.vel.x > 0) {
-      ball.vel.x *= -0.64; ball.vel.y *= 0.9; ball.spin.z += -ball.vel.x * 0.8;
+      const vnB = -Math.abs(ball.vel.x);
+      ball.vel.x *= -0.64;
+      _v3.set(-s, 0, 0); ballContactFriction(_v3, vnB, 0.30); // r1: glass friction (backspin drops, was vel.y *= 0.9 + ad-hoc spin)
       AU.sfx('board', 0.7);
       if (typeof rimFlex === 'function') rimFlex(k, 0.12);
       if (typeof boardShake === 'function') boardShake(k, clamp(Math.abs(ball.vel.x) / 6, 0.25, 0.8));
       if (ball.shot) {
         if (ball.shot.bank && !ball.shot.rim) {
           // Physical bounce off the glass, then a modest redirect toward the hoop on a make.
+          // r1: ball.vel is already the bounce off the glass. v4a reflected it a second time here, so missed banks flew back
+          // INTO the board and hit it twice (two board sounds, dead drop).
           const incoming = ball.vel.clone();
-          incoming.x *= -0.64; incoming.y *= 0.92; incoming.z *= 0.94;
           if (ball.shot.make) {
             const toRim = V3(c.x - ball.pos.x, c.y - 0.02 - ball.pos.y, c.z - ball.pos.z);
             const T = 0.22;
@@ -7721,7 +8631,7 @@ function dribbleBall(o, dt) {
     o.catchT = Math.max(0, o.catchT - dt);
     const dur = o.catchDur || 0.16;
     const u = clamp(1 - o.catchT / dur, 0, 1);
-    const e = u * u * (3 - 2 * u);
+    const e = u * (1 + u - u * u); // v3p: Hermite (start slope 1, end slope 0) — the ball keeps moving into the catch and settles in the hand (smoothstep stopped it dead first); peak speed 1.33·d/dur < smoothstep's 1.5
     handAt(o.hand, _dbA);
     if (o.catchFrom) ball.pos.lerpVectors(o.catchFrom, _dbA, e);
     else ball.pos.copy(_dbA);
@@ -7730,8 +8640,8 @@ function dribbleBall(o, dt) {
   const render = dt === 0; // hooper28: render-time re-solve from the current pose (no state advance, no sfx)
   if (m && m.type !== 'hesi' && m.type !== 'stepback' && m.type !== 'pace') {
     const u = clamp(m.t / m.D, 0, 1);
-    if (m.type === 'spin') { o.handPos(ball.pos, m.from); return; }
-    const A = handAt(m.from, _dbA), B = handAt(m.to, _dbB), F = _dbM;
+    if (!render) o._dbHadMv = true;
+    const A = handAt(m.from, _dbA), B = m.type === 'spin' ? A : handAt(m.to, _dbB), F = _dbM;
     // hooper28: one continuous path hand -> (floor) -> other hand. The ball accelerates into the floor and
     // decelerates into the receiving hand (V-bounce), no piecewise copy/lerp seams, so it never jumps between hands.
     const s0 = 0.10, s1 = m.type === 'crossover' ? 0.64 : 0.86;
@@ -7741,6 +8651,7 @@ function dribbleBall(o, dt) {
       ball.pos.lerpVectors(_v3, A, sm);
       return;
     }
+    if (m.type === 'spin') { ball.pos.copy(A); return; } // v3p: spin blends in from fromRel like the other moves (was a hard hand snap)
     const s = clamp((u - s0) / (s1 - s0), 0, 1);
     if (m.type === 'behind') {
       // wrap behind the hips: quadratic Bezier through F (no bounce)
@@ -7774,6 +8685,9 @@ function dribbleBall(o, dt) {
     }
     o._dRate = rate;
   } else if (o._dRate) rate = o._dRate;
+  // v3p: a crossover/legs/behind/spin ends with the ball in the receiving hand → resume the dribble at mid-hold so the
+  // ball doesn't reappear mid-bounce (afterMove pop).
+  if (!render) { if (o._dbHadMv && o.dribT != null) o.dribT = Math.floor(o.dribT) + 1; o._dbHadMv = false; }
   const prev = o.dribT % 1;
   if (!render) o.dribT += dt * rate;
   let ph = (o.dribT + (render ? dribLead * rate : 0)) % 1; if (ph < 0) ph += 1;
@@ -7792,7 +8706,7 @@ function dribbleBall(o, dt) {
     // which stopped the ball dead at the floor and floated it at the hand).
     const u = (ph - hold) / leave;
     const sV = 1 - Math.abs(2 * u - 1);
-    const k = sV * (0.55 + 0.45 * sV);
+    const k = sV * (0.32 + 0.68 * sV); // v3p: softer release/catch at the hand (slope 0.64 vs 1.1 → smaller velocity kink at contact)
     ball.pos.lerpVectors(_v1, _v2, k);
   }
 }
@@ -7816,7 +8730,7 @@ let touchContest = false, trickDownAt = 0;
 const actions = [];
 const act = (a, arg) => actions.push([a, arg]);
 const LAYOUT_KEY = 'rimriot.layout.v6';
-const DEF_LAYOUT = { scale: 1, pos: { shoot: [12, 12], pass: [114, 18], turbo: [18, 118], move: [108, 108], swipe: [18, 200], trick: [198, 112] } };
+const DEF_LAYOUT = { scale: 1, pos: { shoot: [12, 12], pass: [114, 18], turbo: [18, 118], move: [108, 108], swipe: [18, 200], trick: [198, 112], dunk: [198, 24] } };
 let layout = (() => { try { return Object.assign(JSON.parse(JSON.stringify(DEF_LAYOUT)), JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}')); } catch (e) { return JSON.parse(JSON.stringify(DEF_LAYOUT)); } })();
 function applyLayout() {
   const touch = $('touch');
@@ -7826,6 +8740,7 @@ function applyLayout() {
     // On defense the old SHOVE slot (b-move) is hidden and SPRINT fills that hole so the cluster stays tight.
     if (el.dataset.id === 'move' && def && !editing) { el.style.display = 'none'; return; }
     if (el.dataset.id === 'trick' && def && !editing) { el.style.display = 'none'; return; }
+    if (el.dataset.id === 'dunk' && def && !editing) { el.style.display = 'none'; return; }
     el.style.display = '';
     let p = layout.pos[el.dataset.id] || DEF_LAYOUT.pos[el.dataset.id];
     if (def && !editing && el.dataset.id === 'turbo') p = layout.pos.move || DEF_LAYOUT.pos.move;
@@ -7947,7 +8862,10 @@ function setStick(x, y) {
       const mx = Math.max(...mags), mn = Math.min(...mags);
       const iMin = mags.indexOf(mn), iMax = mags.lastIndexOf(mx);
       const last = mags[mags.length - 1];
-      const pulse = iMax > iMin && mx > 0.86 && mn < 0.42 && last < mx - 0.18 && last > 0.25;
+      const pM = win[iMax], pF = win[0], pFm = Math.hypot(pF[1], pF[2]);
+      // v4a: a hesi pulse goes back out the SAME way; a swipe through the centre to the other side is a direction change.
+      const sameWay = pFm < 0.3 || (pF[1] * pM[1] + pF[2] * pM[2]) / (pFm * Math.max(1e-3, Math.hypot(pM[1], pM[2]))) > 0.35;
+      const pulse = iMax > iMin && mx > 0.86 && mn < 0.42 && last < mx - 0.18 && last > 0.25 && sameWay;
       const first = win[0], fx = first[1], fy = first[2];
       const rev = Math.hypot(fx, fy) > 0.7 && mag > 0.7 && (fx * x + fy * y) < -0.2;
       let wind = 0;
@@ -7955,10 +8873,13 @@ function setStick(x, y) {
         const a0 = Math.atan2(stick.hist[i - 1][2], stick.hist[i - 1][1]);
         const a1 = Math.atan2(stick.hist[i][2], stick.hist[i][1]);
         let d = a1 - a0; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+        // v4a: a straight swipe back through the centre flips the angle ~180° in one sample — that's a change of
+        // direction, not a spin (it fired a 0.45 s spin move on every hard reversal). Count only real circling.
+        if (Math.hypot(stick.hist[i - 1][1], stick.hist[i - 1][2]) < 0.45 || Math.hypot(stick.hist[i][1], stick.hist[i][2]) < 0.45 || Math.abs(d) > 1.3) continue;
         wind += d;
       }
       const spinning = Math.abs(wind) > 2.1 && mx > 0.7;
-      if (pulse || rev || spinning) {
+      if (pulse || spinning) { // v4a: a plain stick reversal (rev) no longer fires a hesi/step-back/crossover — it's a direction change (moves stay on the swipe zone, MOVE/TRICK buttons, pulse and circle gestures)
         const px = pulse ? win[iMax][1] : x, py = pulse ? win[iMax][2] : y;
         flickMove(px, py, spinning ? wind : 0);
         stick.hist.length = 0;
@@ -8006,6 +8927,7 @@ bindBtn('b-shoot', () => act('shootDown'), () => act('shootUp'));
 bindBtn('b-pass', () => act('pass'));
 bindBtn('b-turbo', () => touchTurbo = true, () => touchTurbo = false);
 bindBtn('b-trick', () => { AU.unlock(); act('trick'); });
+bindBtn('b-dunk', () => { AU.unlock(); act('dunk'); });
 bindBtn('b-move', () => {
   const v = user();
   if (v && v.hasBall) act('move', ['crossover']);
@@ -8099,6 +9021,18 @@ function applyInput(dt) {
   if (keys.has('ShiftLeft') || keys.has('ShiftRight') || window.__forceTurbo) turbo = true;
   let post = keys.has('KeyZ') && u.hasBall, intense = (keys.has('KeyZ') || touchContest) && !u.hasBall;
   if (gp) { if (Math.hypot(gp.x, gp.z) > Math.hypot(x, z)) { x = gp.x; z = gp.z; } turbo = turbo || gp.turbo; post = post || gp.post; intense = intense || gp.intense; }
+  if (u.autoDunk > 0) { // v3w DUNK button drive: steer at the rim with turbo, dunk in range, layup if cut off / out of time
+    if (!u.hasBall || u.state !== 'move' || game.state !== 'play') u.autoDunk = 0;
+    else {
+      u.autoDunk -= dt;
+      const H = HOOP[u.team], dx = H.x - u.pos.x, dz = H.z - u.pos.z, dl = Math.hypot(dx, dz) || 1;
+      if (Math.hypot(x, z) < 0.5) { x = dx / dl; z = dz / dl; } turbo = true;
+      const d = hoopDist(u);
+      const wall = players.some(q => q.team !== u.team && Math.hypot(q.pos.x - u.pos.x, q.pos.z - u.pos.z) < 1.0 && ((q.pos.x - u.pos.x) * dx + (q.pos.z - u.pos.z) * dz) / dl > 0.2);
+      if (d > 0.85 && d < Math.min(dunkRange(u), 3.6)) { u.autoDunk = 0; u._dunkBtn = true; startDunk(u); u._dunkBtn = false; }
+      else if (u.autoDunk <= 0 || (wall && d < 4.5)) { u.autoDunk = 0; if (d < 4.5) startShot(u, 'layup'); }
+    }
+  }
   const m = Math.hypot(x, z); if (m > 1) { x /= m; z /= m; }
   // hooper28 stick response (2K-style): radial deadzone + response curve, then the INTENT direction is blended
   // toward the stick with a ~0.065 s time constant (95% in ~0.2 s: a 90° cut arcs, a reversal plants and turns)
@@ -8115,10 +9049,10 @@ function applyInput(dt) {
       let d = ta - filt.a; d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2;
       // A slammed 180 must plant-and-go, not lerp through a 90 that steals mc_turn_180.
       if (Math.abs(d) > 2.0) filt.a = ta;
-      else filt.a += d * (1 - Math.exp(-dt / 0.065));
+      else filt.a += d * (1 - Math.exp(-dt / 0.035)); // v4a: was 0.065 s (sluggish cuts)
     }
   }
-  const om = mc > filt.m ? 20 : 26;
+  const om = mc > filt.m ? 42 : 48; // v4a: was 20/26 (≈0.19 s to 90%); now ≈0.09 s
   const kk = om * om, cc = 2 * om, den = 1 + cc * dt + kk * dt * dt;
   filt.vm = (filt.vm + kk * (mc - filt.m) * dt) / den; filt.m += filt.vm * dt;
   if (filt.m < 0.004 && mc === 0) { filt.m = 0; filt.vm = 0; }
@@ -8192,6 +9126,14 @@ function applyInput(dt) {
         if (v.hasBall && v.liveDribble && !v.pivotOn) startNutmeg(v);
         else if (v.hasBall) startMove(v, Math.hypot(v.vel.x, v.vel.z) > 2 ? 'spin' : 'behind', -v.hand);
         else if ((ball.owner ? ball.owner.team : game.poss) === v.team) { v.cutT = 1.8; }
+        break;
+      case 'dunk': // v3w DUNK button: in range → dunk now; else drive at the rim (turbo) and finish when in range
+        if (v.hasBall && v.state === 'move' && offense) {
+          const d = hoopDist(v);
+          if (d > 0.85 && d < Math.min(dunkRange(v), 3.6)) { v._dunkBtn = true; startDunk(v); v._dunkBtn = false; v.autoDunk = 0; }
+          else if (d < 11) { v.autoDunk = 2.6; playPop('DRIVE', 500); }
+          else if (typeof playPop === 'function') playPop('TOO FAR', 500);
+        }
         break;
       case 'move': if (v.hasBall) startMove(v, arg[0], arg[1]); break;
       case 'switch': cycleUser(); break;
@@ -8375,6 +9317,12 @@ const cam = { lookX: 0, lookY: 1.42, lookZ: 0, x: 0, y: 7.9, z: HW + 14.8, zoom:
 function springCrit(cur, velKey, target, dt, freq) {
   // hooper28: exact critically damped step (frame-rate independent; explicit Euler wobbled under iPhone dt jitter)
   const w = (freq || 2.1) * Math.PI * 2;
+  // v3n SMOOTH: the target goes through a short first-order pre-filter (τ ≈ 1/(1.6w) ≈ 50 ms) so a target step (handler
+  // change, inbound catch, possession flip) no longer kicks the camera's acceleration in one frame (3rd-order follow).
+  const tk = velKey + '_t'; let tf = cam[tk];
+  if (tf == null || !Number.isFinite(tf) || Math.abs(tf - target) > 25) tf = target;
+  else tf += (target - tf) * (1 - Math.exp(-1.6 * w * dt));
+  cam[tk] = tf; target = tf;
   const v = cam[velKey] || 0, e = cur - target, ex = Math.exp(-w * dt), tmp = (v + w * e) * dt;
   cam[velKey] = (v - w * tmp) * ex;
   return target + (e + tmp) * ex;
@@ -8384,11 +9332,12 @@ function resetCamSprings() {
   cam.x = 0; cam.y = 7.9; cam.z = HW + 14.8; cam.lookX = 0; cam.lookY = 1.45; cam.lookZ = 0;
   cam.zoom = 1; cam.tilt = 0; cam.leadX = 0; cam.leadZ = 0; cam.transT = 0;
   cam.vx = cam.vy = cam.vz = cam.vZoom = cam.vTilt = cam.vZ = cam.vLookX = cam.vLookY = cam.vLeadX = cam.vLeadZ = 0;
+  for (const k in cam) if (k.endsWith('_t')) cam[k] = null;
 }
 function updateCamera(dt) {
   if (window.__camOverride) return window.__camOverride(camera, dt);
   if (!Number.isFinite(cam.x) || !Number.isFinite(cam.lookX) || !Number.isFinite(cam.leadX) || Math.abs(cam.x) > 80 || Math.abs(cam.lookX) > 40 || (camera.fov && camera.fov < 5)) resetCamSprings();
-  const mode = (options.camera === 'close' || options.camera === 'behind') ? options.camera : 'broadcast';
+  const mode = (options.camera === 'close' || options.camera === 'behind' || options.camera === 'park') ? options.camera : 'broadcast';
   if (cam.mode !== mode) { cam.mode = mode; cam.transT = Math.max(cam.transT, 0.4); }
   const h = ball.owner, dunker = game.dunkCam;
   const pt = h ? h.team : game.poss;
@@ -8405,7 +9354,7 @@ function updateCamera(dt) {
   const inPaint = distH < 5.2;
   const inFront = h && Math.sign(h.pos.x) === s && Math.abs(h.pos.x) > 2;
   let hoopMix = 0;
-  if (mode !== 'behind') {
+  if (mode !== 'behind' && mode !== 'park') {
     hoopMix = inFront ? clamp((10 - distH) / 14, 0.08, 0.28) : 0.06;
     if (h && h.state === 'shoot') hoopMix = Math.max(hoopMix, 0.16);
     if (dunker) hoopMix = 0.22;
@@ -8457,6 +9406,26 @@ function updateCamera(dt) {
     return;
   }
 
+  if (mode === 'park') {
+    // r1 PARK cam (pickup-game look): high on the court's long axis behind the offense, looking down the floor at the
+    // attacking rim, so the whole half court reads like a playground run. Swings to the other end on a change of possession.
+    const D = 13.6 + (cam.zoom - 1) * 4;
+    let tx = hoop.x - s * D;
+    tx = s > 0 ? Math.min(tx, _foc.x - s * 6.5) : Math.max(tx, _foc.x - s * 6.5); // stay behind the ball in transition
+    const tz = _foc.z * 0.42 + cam.leadZ;
+    const ty = 7.4 + (cam.zoom - 1) * 2.5;
+    cam.x = springCrit(cam.x, 'vx', tx, dt, trans ? 0.9 : 1.6);
+    cam.y = springCrit(cam.y, 'vy', ty, dt, 1.4);
+    cam.z = springCrit(cam.z, 'vz', tz, dt, trans ? 1.0 : 1.6);
+    const hfovP = 58 * cam.zoom;
+    camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(hfovP / 2)) / Math.max(innerWidth / innerHeight, 1.15)));
+    camera.updateProjectionMatrix();
+    camera.position.set(cam.x + cam.sh.x, cam.y + cam.sh.y, cam.z);
+    cam.lookX = springCrit(cam.lookX, 'vLookX', lerp(_foc.x, hoop.x, 0.45), dt, trans ? 1.0 : 1.7);
+    _look.set(cam.lookX, dunker ? 2.1 : 1.35, lerp(cam.z, _foc.z, 0.6));
+    camera.lookAt(_look);
+    return;
+  }
   const y0 = mode === 'close' ? 5.6 : 7.9;
   const z0 = mode === 'close' ? HW + 10.2 : HW + 14.8;
   const hfov = (mode === 'close' ? 40 : 33) * cam.zoom;
@@ -8497,6 +9466,7 @@ function skipReplay() {
 }
 function startDunkReplay(shooter) {
   if (!shooter || game.replay || game.state === 'menu') return;
+  if (shooter.sd && shooter.sd.bb) { game.timeScale = 1; return; } // v3z: no post-dunk slow-mo — the drop/landing plays at real speed
   game.replay = { t: 0, D: 1.7, shooter };
   game.timeScale = 0.42;
   setReplayBug(true);
@@ -8575,8 +9545,19 @@ function showHalftime(on) {
     el.classList.remove('hidden');
   } else el.classList.add('hidden');
 }
+// v3o SMOOTH: broadcast dip-to-black for period breaks and the menu→tip cut. The scene (not the HUD/scorebug) fades to
+// black over the last 0.45 s of a break, players/ball/camera are reset while black, then it fades back in (0.5 s), so the
+// quarter-start reposition is never seen as a teleport. Autoplay/sim harnesses skip breaks and never dip.
+let _dipEl = null, _dipOut = 0, _dipDur = 0.5, _dipLast = -1;
+function dipSet(o) {
+  if (!_dipEl) { _dipEl = document.createElement('div'); _dipEl.id = 'dip'; _dipEl.style.cssText = 'position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;z-index:4'; document.body.appendChild(_dipEl); }
+  o = Math.round(clamp(o, 0, 1) * 100) / 100; if (o !== _dipLast) { _dipLast = o; _dipEl.style.opacity = String(o); }
+}
+function dipFadeIn(dur) { _dipDur = dur; _dipOut = dur; dipSet(1); for (let i = 0; i < 30; i++) updateCamera(0.2); }
+function tickDip(dt) { if (_dipOut > 0) { _dipOut = Math.max(0, _dipOut - dt); const u = _dipOut / _dipDur; dipSet(u * u * (3 - 2 * u)); } }
 function tickBreak(dt) {
   game.breakT = (game.breakT || 0) - dt;
+  if (!isAutoSkip()) { const u = clamp(1 - (game.breakT - 0.05) / 0.45, 0, 1); dipSet(u * u * (3 - 2 * u)); }
   if (game.breakT <= 0 || isAutoSkip()) finishBreak();
 }
 function beginBreak(kind, dur) {
@@ -8587,6 +9568,11 @@ function beginBreak(kind, dur) {
   showHalftime(kind === 'halftime');
 }
 function finishBreak() {
+  const dip = !isAutoSkip() && game.state === 'break';
+  finishBreak0();
+  if (dip) dipFadeIn(0.5);
+}
+function finishBreak0() {
   showHalftime(false);
   const kind = game.breakKind;
   game.breakKind = null;
@@ -8684,6 +9670,7 @@ function startGame() {
   const pbpEl = $('pbp'); if (pbpEl) { pbpEl.textContent = ''; pbpEl.classList.remove('on', 'big'); }
   showHalftime(false);
   resetPositions({ keep: false, poss: 0, how: 'start' }); updateScoreHUD();
+  dipFadeIn(0.6); // v3o: menu → tip-off fades in from black with the camera already framed
   $('hud').classList.remove('hidden');
   document.body.classList.add('playok');
   $('touch').classList.toggle('hidden', !IS_TOUCH || pad.idx !== null); $('padhint').classList.toggle('hidden', pad.idx === null);
@@ -8700,7 +9687,7 @@ function warmupRender() {
       for (const n of Object.keys(p.act)) {
         const a = p.act[n]; if (!a) continue;
         const w = a.getEffectiveWeight();
-        a.setEffectiveWeight(1); a.time = Math.min(0.12, a.getClip() ? a.getClip().duration * 0.25 : 0.1);
+        a.enabled = true; a.setEffectiveWeight(1); a.time = Math.min(0.12, a.getClip() ? a.getClip().duration * 0.25 : 0.1);
       }
       if (p.mixer) p.mixer.update(0.08);
       for (const n of Object.keys(p.act)) { const a = p.act[n]; if (a) a.setEffectiveWeight(n === 'idle' ? 1 : 0); }
@@ -8760,6 +9747,9 @@ function step(dt) {
   for (const p of players) { p.prevPos.copy(p.pos); p.prevY = p.y; p.prevFace = p.face; }
   ball.prevR = ball.prevR || V3(); ball.prevR.copy(ball.pos);
   if (typeof assignMatchups === 'function') assignMatchups();
+  // v4a TRANSITION D: a change of possession re-thinks everyone within ~0.05-0.17 s (it used to wait for each player's next
+  // 0.23-0.38 s think tick, then jog before the retreat sprint kicked in).
+  { const pt = ball.owner ? ball.owner.team : game.poss; if (pt !== game._thinkPoss) { game._thinkPoss = pt; game._possN = (game._possN || 0) + 1; for (const p of players) p.think = Math.min(p.think, (p.team !== pt ? 0.05 : 0.08) + 0.025 * (p.idx || 0)); } }
   for (const p of players) { p.think -= dt; if (p.think <= 0) { const def = p.team !== (ball.owner ? ball.owner.team : game.poss); p.think = ((def ? 0.15 : 0.18) + Math.random() * 0.12) * PACE_THINK; if (def && p.team === 1) p.think += 0.04; aiThink(p); if (!def) spaceOffBall(p); else spaceDefense(p); } }
   if (typeof yieldToUser === 'function') yieldToUser(dt);
   for (const p of players) stepPlayer(p, dt);
@@ -8780,6 +9770,7 @@ function step(dt) {
 }
 
 const _rbSave = V3(), _rbPos = V3(), _rbPrev = V3(); let _rbHad = false;
+const _rbJ = new THREE.Vector3(), _rbOffV = new THREE.Vector3(); let _rbOffT = 0.12, _rbOffA = 0, _rbOffH = 0, _rbLastO = null;
 function renderBall(alpha, rdt) {
   const o = ball.owner;
   const prevR = ball.prevR || ball.pos;
@@ -8794,6 +9785,22 @@ function renderBall(alpha, rdt) {
     o.pos.copy(_rbPos); o.face = f0; ball.pos.copy(_rbSave);
   }
   if (!solved) ballMesh.position.lerpVectors(prevR, ball.pos, alpha);
+  // v3m SMOOTH: ball render inertialization — when the drawn ball would jump further than its velocity allows (inbound
+  // release from the hand, dead-ball hand-off to the inbounder, loose-ball owner changes), the old drawn spot is kept as
+  // an offset that eases out (0.12 s for small pops, a 0.42 s toss arc for long hand-offs). Render-only; sim untouched.
+  {
+    if (_rbOffA > 0) _rbOffA = Math.max(0, _rbOffA - rdt);
+    let u = _rbOffA > 0 ? _rbOffA / _rbOffT : 0, e = u * u * (3 - 2 * u);
+    _rbJ.copy(ballMesh.position).addScaledVector(_rbOffV, e); _rbJ.y += _rbOffH * 4 * e * (1 - e);
+    const vexp = Math.hypot(ball.vel.x, ball.vel.y, ball.vel.z) * Math.min(rdt, 0.05);
+    const d = _rbHad ? _rbJ.distanceTo(_rbPrev) : 0;
+    if (d > vexp + 0.25 && d < 30 && game.state !== 'menu' && (!o || o !== _rbLastO || game.state !== 'play')) {
+      _rbOffV.copy(_rbPrev).sub(ballMesh.position); _rbOffT = d > 3 ? 0.42 : 0.12; _rbOffA = _rbOffT; _rbOffH = d > 3 ? Math.min(1.6, d * 0.12) : 0;
+      _rbJ.copy(_rbPrev); game._rbInertN = (game._rbInertN || 0) + 1;
+    }
+    if (_rbOffA === 0) _rbOffV.set(0, 0, 0);
+    ballMesh.position.copy(_rbJ); _rbLastO = o;
+  }
   // render-side continuity: never let the drawn ball jump more than a hard dribble allows in one frame
   if (o && _rbHad) {
     const mx = Math.max(0.05, ((o.catchT || 0) > 0 ? 22 : 16) * Math.min(rdt, 0.05));
@@ -8835,17 +9842,19 @@ function frame(now) {
   const frameMs = Math.min(realDt, 0.2) * 1000 * (half ? 0.5 : 1);
   frameMsAvg = lerp(frameMsAvg, frameMs, 0.02); prT += rdt; paceT += rdt;
   if (prT > 6 && (game.state === 'inbound' || game.state === 'ft' || game.state === 'break') && !simLock) {
-    const prFloor = (options.quality === 'low') ? 0.9 : 1.0;
+    const prFloor = (options.quality === 'low' || LITE) ? 0.8 : 1.0;
     if (frameMsAvg > 20.5 && pr > prFloor + 0.01) { pr = Math.max(prFloor, Math.round((pr - 0.25) * 4) / 4); onResize(); prT = 0; }
-    else if (frameMsAvg > 20.5 && !half && paceT > 20) { half = true; paceT = 0; prT = 0; game._halfN = (game._halfN || 0) + 1; }
-    else if (half && paceT > 30 && (game._halfN || 0) < 2 && (prof.sim + prof.anim + prof.misc + prof.render) < 5) { half = false; paceT = 0; prT = 0; frameMsAvg = 16.7; }
-    else if (frameMsAvg < 12.0 && !half && pr < prMax - 0.01) { pr = Math.min(prMax, pr + 0.25); onResize(); prT = 0; }
+    // v3l SMOOTH: no 30 fps half-rate lock any more (it latched for the rest of the game on iPhone → choppy). A slow
+    // device degrades resolution only (to 0.8 on LITE), and resolution comes back with hysteresis once frames are clean.
+    else if (half) { half = false; paceT = 0; prT = 0; frameMsAvg = 16.7; }
+    else if (frameMsAvg < 17.6 && prT > 12 && pr < prMax - 0.01) { pr = Math.min(prMax, pr + 0.25); onResize(); prT = 0; }
   }
   const T0 = performance.now(); let alpha = 1;
   if (simLock) { last = now; acc = 0; }
   else if (game.state === 'break') {
     acc += rdt; let n = 0;
-    while (acc >= STEP && n < 10) { tickBreak(STEP); acc -= STEP; n++; }
+    // v3o BUG: stop ticking once the break has finished (2+ sub-steps per frame called finishBreak repeatedly → Q1 jumped to Q3..Q7)
+    while (acc >= STEP && n < 10 && game.state === 'break') { tickBreak(STEP); acc -= STEP; n++; }
     if (n === 10) acc = 0;
     alpha = acc / STEP;
   } else if (game.state === 'ft' || game.state === 'inbound') {
@@ -8870,11 +9879,15 @@ function frame(now) {
     acc += rdt; let n = 0; while (acc >= STEP && n < 6) { step(STEP); acc -= STEP; n++; } if (n === 6) acc = 0; alpha = acc / STEP;
   }
   const T1 = performance.now(); const fdt = rdt * game.timeScale;
+  tickDip(rdt);
   for (const p of players) {
     p.g.position.set(lerp(p.prevPos.x, p.pos.x, alpha), lerp(p.prevY, p.y, alpha), lerp(p.prevPos.z, p.pos.z, alpha));
   }
   _frusM.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); _frus.setFromProjectionMatrix(_frusM);
   game._frameN = (game._frameN || 0) + 1;
+  // v4a: POSE_SKIP (mesh matrixWorld skip in the pose loop) tried and left OFF: mesh-space readers (foot sole plant, dunk
+  // clearance) went stale -> feet floated in the gait test and dunk hands popped.
+  try {
   for (const p of players) {
     _psph.center.set(p.g.position.x, p.g.position.y + 1.0, p.g.position.z); _psph.radius = 1.6;
     const vis = _frus.intersectsSphere(_psph) || p === ball.owner || p.id === game.userIdx || simLock;
@@ -8886,8 +9899,9 @@ function frame(now) {
     // that alternate with the number of sub-steps per frame).
     let df = p.face - (p.prevFace == null ? p.face : p.prevFace); df -= Math.round(df / (Math.PI * 2)) * Math.PI * 2;
     p.g.rotation.y = (Math.abs(df) < 1.2 ? p.face - df * (1 - alpha) : p.face) + (p.spinOff || 0);
-    posePlayer(p, pdt);
+    posePlayer(p, pdt); dunkSmooth(p, pdt); dunkClear(p); dunkArmFade(p, pdt);
   }
+  } finally { POSE_SKIP.on = false; }
   const T2 = performance.now();
   // ball render — hooper28: the held/dribbled ball is re-solved from the hand pose drawn THIS frame at the
   // interpolated root (was the raw sim point computed from last frame's hand → the ball trailed/jittered vs the hand).
@@ -8951,8 +9965,9 @@ function syncOptionsUI() {
   if (!QTIERS[options.quality]) options.quality = IS_MOBILE ? 'medium' : 'high';
   for (const id of ['opt-quality', 'opt-quality-pause']) { const el = $(id); if (el) el.value = options.quality; }
   $('opt-autoswitch').value = options.autoSwitch ? '1' : '0'; $('opt-sound').value = options.sound ? '1' : '0';
-  if (!['broadcast', 'close', 'behind'].includes(options.camera)) options.camera = 'broadcast';
+  if (!['broadcast', 'close', 'behind', 'park'].includes(options.camera)) options.camera = 'broadcast';
   for (const id of ['opt-camera', 'opt-camera-pause']) { const el = $(id); if (el) el.value = options.camera; }
+  for (const id of ['opt-feel', 'opt-feel-pause']) { const el = $(id); if (el) el.value = options.feel || 'balanced'; }
   if (!options.kits) options.kits = ['home', 'home'];
   const k0 = $('opt-kit0'), k1 = $('opt-kit1');
   if (k0) k0.value = options.kits[0] === 'away' ? 'away' : 'home';
@@ -8974,6 +9989,8 @@ $('opt-sound').onchange = e => { options.sound = e.target.value === '1'; RO.save
 function onCameraChange(e) { options.camera = e.target.value; RO.saveOptions(options); syncOptionsUI(); if (cam) cam.transT = Math.max(cam.transT, 0.4); }
 if ($('opt-camera')) $('opt-camera').onchange = onCameraChange;
 if ($('opt-camera-pause')) $('opt-camera-pause').onchange = onCameraChange;
+function onFeelChange(e) { options.feel = FEEL_PRESETS[e.target.value] ? e.target.value : 'balanced'; RO.saveOptions(options); applyFeel(options.feel); syncOptionsUI(); }
+for (const id of ['opt-feel', 'opt-feel-pause']) if ($(id)) $(id).onchange = onFeelChange;
 $('opt-kit0').onchange = onKitChange; $('opt-kit1').onchange = onKitChange;
 const playAnyway = () => document.body.classList.add('playok');
 if ($('playanyway')) $('playanyway').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); playAnyway(); AU.unlock(); }, { passive: false });
@@ -9089,7 +10106,17 @@ if (!IS_TOUCH) $('a2hs').style.display = 'none';
           } catch (e) { console.warn('mocap retarget', e); }
           for (const c of (m.animations || [])) clips[c.name] = c;
           XBOT.clips = clips;
-          finish(null);
+          // v3s: Mixamo run/sprint/dribble on our rig (hooper_mx2.glb). ?mx=0 keeps the v3r clips for A/B.
+          if (/[?&]mx=0/.test(location.search)) { finish(null); return; }
+          new GLTFLoader().load('assets/hooper_mx2.glb', x => {
+            try { applyMx2(g.scene, x, clips); } catch (e) { console.warn('mx2', e); }
+            // v3t: Rohr dribble + crossover (hooper_bb.glb). ?bb=0 keeps the v3s dribble for A/B.
+            if (/[?&]bb=0/.test(location.search)) { finish(null); return; }
+            new GLTFLoader().load('assets/hooper_bb.glb', y => {
+              try { applyBb(g.scene, y, clips); } catch (e) { console.warn('bb', e); }
+              finish(null);
+            }, undefined, err => { console.warn('hooper_bb', err); finish(null); });
+          }, undefined, err => { console.warn('hooper_mx2', err); finish(null); });
         }, undefined, err => { console.warn('hooper_mocap', err); finish(null); });
       } else {
         finish(null);
@@ -9157,6 +10184,76 @@ function simulate(sec) {
     document.addEventListener(ev, go, opts);
 })();
 window.__rr = { callLog, get touchStick() { return touchStick ? touchStick.slice() : [0, 0]; }, setStick, scored, togglePause, numbersAhead, lookQuality, teammateLook, handlerThink, keepHandsOutside, swingLocoArms, standArms, finalizeArms, clearArmThroughTorso, measureVisualArms, measureArmIntegrity, armRaiseAllowed, armCrossAllowed, rebWindow, contestWindow, freelanceTick, startFreelance, freelanceTarget, cycleFreelancePick, FREELANCE, assignMatchups, resetCamSprings, showShotCard, showFireBadge, updateScoreHUD, ballMesh, ballU, emitBallFire, flushParticles, fireLight, AU, snapCam: () => { for (let i = 0; i < 30; i++) updateCamera(0.2); }, prof, get composer() { return composer; }, scene, simulate, simulateUntil, freeze, events: [], game, players, ball, THREE, camera, renderer, fpsLog, get pr() { return pr; }, get pace() { return { half, vsyncP, dtEma, lite: LITE, frameMsAvg }; }, get quality() { return options.quality; }, startGame, act, step, user, HOOP, startShot, startDunk, doPass, releaseShot, startMove, startNutmeg, posePlayer, blendLocomotion, animatePlayer, igniteFire, extinguishFire, startDunkReplay, skipReplay, callout, pulseLights,  wantsShootKind, coverTier, contest, shotChance, shotWindows, pickFinish, bankSquare, hudFrame, autoBoxOut, callTravel, attemptSteal, jump, giveBall, periodLabel, shotClockOff, tickBreak, endPeriod, resetPositions, frameMsLog, fpsLog, setOpt: (k, v) => { options[k] = v; if (k === 'sound' && AU && AU.setEnabled) AU.setEnabled(!!v); applyQuality(); }, applyKits: (kits) => { options.kits = kits; RO.saveOptions(options); applyTeamsNow(); }, setMatchup: (ids, kits) => { options.matchup = ids.slice(); if (kits) options.kits = kits; applyTeamsNow(); }, openTeamSelect: () => RO.openTeamSelect(options, () => { applyTeamsNow(); }, () => {}), get TEAMS() { return TEAMS; } };
+
+// v3y debug: per-frame clearance of the dunker's hands/fingers/forearms/ball to the rim torus, rim bracket, backboard and the
+// net (hand inside the cylinder below the rim plane). Negative = penetration. Returns the min clearance per group.
+const _rp = { v: new THREE.Vector3(), w: new THREE.Vector3(), m: new THREE.Matrix4() };
+function rimPen(p) {
+  const hp = hoopParts[p.team]; if (!hp || !p.model) return null;
+  hp.rimG.updateMatrixWorld(true); _rp.m.copy(hp.rimG.matrixWorld).invert();
+  if (!p._pb) { const B = n => p.model.getObjectByName('mixamorig' + n); p._pb = {};
+    for (const sd of ['Right', 'Left']) p._pb[sd] = { fore: B(sd + 'ForeArm'), hand: B(sd + 'Hand'), mid1: B(sd + 'HandMiddle1'), mid2: B(sd + 'HandMiddle2'), tips: ['Thumb4', 'Index4', 'Middle4', 'Ring4', 'Pinky4'].map(n => B(sd + 'Hand' + n)) }; }
+  const s = hp.s, TUBE = 0.016, out = { rim: 9, brk: 9, board: 9, net: 9, ballRim: 9, who: '' };
+  const probe = (name, wp, r, isBall) => {
+    _rp.w.copy(wp).applyMatrix4(_rp.m); const x = _rp.w.x, y = _rp.w.y, z = _rp.w.z, rho = Math.hypot(x, z);
+    const dr = Math.hypot(rho - RIM_R, y) - TUBE - r;
+    if (isBall) { if (dr < out.ballRim) out.ballRim = dr; } else if (dr < out.rim) { out.rim = dr; out.who = name; }
+    // bracket box (rim -> board, local x on the board side)
+    const bA = s * (RIM_R - 0.02), bB = s * (BOARD_X - RIM_X), bx0 = Math.min(bA, bB), bx1 = Math.max(bA, bB);
+    const qx = Math.max(bx0, Math.min(bx1, x)), qy = Math.max(-0.0325, Math.min(0.0125, y)), qz = Math.max(-0.075, Math.min(0.075, z));
+    const db = Math.hypot(x - qx, y - qy, z - qz) - r; if (db < out.brk) { out.brk = db; out.whoBrk = name; }
+    // backboard face (world), y 2.90..3.97, |z| < 0.915
+    const wx = wp.x * s, face = BOARD_X - 0.014;
+    if (wp.y > 2.9 - r && wp.y < 3.97 + r && Math.abs(wp.z) < 0.915 + r) { const dbd = face - wx - r; if (dbd < out.board) { out.board = dbd; out.whoBoard = name; } }
+    if (!isBall && rho < RIM_R && y < -0.005 && y > -0.5) { const dn = -y; if (-dn < out.net) { out.net = -dn; out.whoNet = name; } } // hand-ish point inside the cylinder below the rim plane
+  };
+  for (const sd of ['Right', 'Left']) { const b = p._pb[sd]; if (!b.hand || !b.fore) continue;
+    b.hand.getWorldPosition(_rp.v); probe(sd[0] + 'wrist', _rp.v, 0.045);
+    const wr = _rp.v.clone(), el = b.fore.getWorldPosition(new THREE.Vector3());
+    for (const t of [0.25, 0.5, 0.75]) probe(sd[0] + 'fore', el.clone().lerp(wr, t), 0.042);
+    if (b.mid1) { probe(sd[0] + 'palm', wr.clone().lerp(b.mid1.getWorldPosition(new THREE.Vector3()), 0.6), 0.04); }
+    if (b.mid2) probe(sd[0] + 'knuckle', b.mid2.getWorldPosition(new THREE.Vector3()), 0.02);
+    for (let i = 0; i < b.tips.length; i++) if (b.tips[i]) probe(sd[0] + 'tip' + i, b.tips[i].getWorldPosition(new THREE.Vector3()), 0.011);
+  }
+  probe('ball', ball.pos, BALL_R, true);
+  { const wx = ball.pos.x * s, face = BOARD_X - 0.014; if (ball.pos.y > 2.9 - BALL_R && ball.pos.y < 3.97 + BALL_R && Math.abs(ball.pos.z) < 0.915) out.ballBoard = face - wx - BALL_R; }
+  return out;
+}
+window.__rr.rimPen = rimPen;
+// v3y debug (mesh level): skinned vertices weighted to the forearm/hand/fingers vs the rim tube (r 0.016) and the net volume below the rim.
+function rimPenMesh(p) {
+  const hp = hoopParts[p.team]; if (!hp) return null;
+  if (!p._pm) { p._pm = []; p.model.traverse(o => { if (!o.isSkinnedMesh || !o.geometry.attributes.skinIndex || /jersey|short/i.test(o.name)) return;
+      const si = o.geometry.attributes.skinIndex, sw = o.geometry.attributes.skinWeight, bn = o.skeleton.bones, idx = [];
+      for (let i = 0; i < si.count; i += 2) { let best = 0, bw = -1; for (let k = 0; k < 4; k++) { const w = sw.getComponent(i, k); if (w > bw) { bw = w; best = si.getComponent(i, k); } }
+        if (bw > 0.5 && bn[best] && /(ForeArm|Hand)/.test(bn[best].name)) idx.push(i); }
+      if (idx.length) p._pm.push([o, idx]); }); }
+  hp.rimG.updateMatrixWorld(true); const inv = new THREE.Matrix4().copy(hp.rimG.matrixWorld).invert(), v = new THREE.Vector3();
+  let rim = 9, net = 9, n = 0;
+  for (const [o, idx] of p._pm) { o.updateWorldMatrix(true, false); /* v4a: POSE_SKIP leaves mesh matrixWorld stale in the pose loop */ o.skeleton.update(); for (const i of idx) { o.getVertexPosition(i, v); v.applyMatrix4(o.matrixWorld).applyMatrix4(inv); n++;
+      const rho = Math.hypot(v.x, v.z), d = Math.hypot(rho - RIM_R, v.y) - 0.016; if (d < rim) rim = d;
+      if (rho < RIM_R - 0.004 && v.y < -0.005 && v.y > -0.5) net = Math.min(net, v.y); } }
+  return { rim, net, n };
+}
+window.__rr.rimPenMesh = rimPenMesh;
+// v3z debug: anatomical arm angles vs bind. elbow = flex (deg, negative = hyperextension), offHinge = sideways bend (deg),
+// foreTw/handTw/upTw = twist about the bone (deg), wrist = hand swing (deg), elev = upper-arm angle from straight down (deg).
+const ARM_HINGE = { R: new THREE.Vector3(-0.90, 0.43, 0).normalize(), L: new THREE.Vector3(-0.97, -0.26, 0).normalize() };
+function _swTw(q, ax) { const d = ax.x * q.x + ax.y * q.y + ax.z * q.z; const tw = new THREE.Quaternion(ax.x * d, ax.y * d, ax.z * d, q.w); if (tw.lengthSq() < 1e-12) tw.identity(); else tw.normalize();
+  const sw = q.clone().multiply(tw.clone().invert()); let a = 2 * Math.atan2(Math.hypot(tw.x, tw.y, tw.z), tw.w); if (a > Math.PI) a -= 2 * Math.PI; if (tw.x * ax.x + tw.y * ax.y + tw.z * ax.z < 0) a = -a;
+  const sa = 2 * Math.acos(Math.min(1, Math.abs(sw.w))), sg = sw.w < 0 ? -1 : 1, sax = new THREE.Vector3(sw.x * sg, sw.y * sg, sw.z * sg); if (sax.lengthSq() > 1e-12) sax.normalize();
+  return { tw: a * 57.2958, sw: sa * 57.2958, ax: sax }; }
+function armAngles(p) {
+  const out = {}, D = 57.2958;
+  for (const S of ['R', 'L']) { const k = S === 'R' ? 'r' : 'l', A = p.bones[k + 'Arm'], F = p.bones[k + 'Fore'], H = p.bones[k + 'Hand'], B = p._armBind; if (!A || !F || !H || !B) continue;
+    const axOf = b => { const c = b.children.find(o => /^mixamorig/.test(o.name)); return c.position.clone().normalize(); };
+    const f = _swTw(B[k + 'Fore'].clone().invert().multiply(F.quaternion), axOf(F)), h = _swTw(B[k + 'Hand'].clone().invert().multiply(H.quaternion), axOf(H)), u = _swTw(B[k + 'Arm'].clone().invert().multiply(A.quaternion), axOf(A));
+    const hd = f.ax.dot(ARM_HINGE[S]), elbow = f.sw * (hd >= 0 ? 1 : -1), off = f.sw > 15 ? Math.acos(Math.min(1, Math.abs(hd))) * D : 0;
+    const a = A.getWorldPosition(new THREE.Vector3()), e = F.getWorldPosition(new THREE.Vector3()); const ud = e.sub(a).normalize(); const elev = Math.acos(Math.max(-1, Math.min(1, -ud.y))) * D;
+    out[S] = { elbow: +elbow.toFixed(1), offHinge: +off.toFixed(1), foreTw: +f.tw.toFixed(1), wrist: +h.sw.toFixed(1), handTw: +h.tw.toFixed(1), upTw: +u.tw.toFixed(1), elev: +elev.toFixed(1) }; }
+  return out;
+}
+window.__rr.armAngles = armAngles;
 // ======================================================================
 // hooper18 — fouls, free throws, inbounds, play-by-play, contact helpers
 // 2K/Live *feel* on a cheap capsule + procedural package. No new voice.
@@ -9774,12 +10871,12 @@ function tickInbound(dt) {
       if (ball.prev) ball.prev.copy(ball.pos);
       const bx = ball.pos.x - from.pos.x, bz = ball.pos.z - from.pos.z, bd = Math.hypot(bx, bz) || 1;
       const d = ibGlide(from, { x: ball.pos.x - (bx / bd) * 0.42, z: ball.pos.z - (bz / bd) * 0.42 }, 4.0, dt, Math.atan2(bx, bz));
-      if ((d < 0.22 && ball.pos.y < 1.6) || ib.t > 2.2) { ib.phase = 'walk'; ib.pick = 0; }
+      if ((d < 0.22 && ball.pos.y < 1.6) || ib.t > 1.7) { ib.phase = 'walk'; ib.pick = 0; } // v4a: was 2.2 s
     } else if (ib.phase === 'walk') {
       const d0 = Math.hypot(ib.loc.x - from.pos.x, ib.loc.z - from.pos.z);
       const secured = !from.bones || !from.bones.lHand || (ib._hg != null && ib._hg < 0.25);
-      const d = ibGlide(from, ib.loc, !secured && ib.t < 3.0 ? 1.2 : (ib.t > 3.0 ? 5.0 : (d0 > 3.5 ? 4.3 : 3.3)), dt, ib.faceIn);
-      if (d < 0.16 || ib.t > 4.0) { ib.phase = 'set'; ib.pt = 0; }
+      const d = ibGlide(from, ib.loc, !secured && ib.t < 2.4 ? 2.0 : (ib.t > 2.4 ? 5.0 : (d0 > 3.5 ? 4.3 : 3.3)), dt, ib.faceIn); // v4a: brisker walk-out (was 1.2 m/s until 3.0 s)
+      if (d < 0.16 || ib.t > 2.6) { ib.phase = 'set'; ib.pt = 0; }
     } else {
       // planted out of bounds at the spot, squared to the court
       ibGlide(from, ib.loc, 4.5, dt, null);
@@ -9807,8 +10904,8 @@ function tickInbound(dt) {
   const minSet = isAutoSkip() ? 0.30 : (from && from.id === game.userIdx ? 0.55 : 0.45);
   if (from && from.hasBall && ib.phase === 'set' && ib.pt >= minSet) {
     const cutting = r && r._ibCut && (ib.t - r._ibCut) > 0.15;
-    const ready = cutting || ib.pt > 1.9 || ib.t > 4.6;
-    if (ready && (auto || ib.pt > 1.25 || ib.t > 4.0)) ib.phase = 'windup', ib.wt = 0;
+    const ready = cutting || ib.pt > 1.3 || ib.t > 3.0; // v4a: inbounds took up to 4.9 s (was 1.9 / 4.6 / 1.25 / 4.0)
+    if (ready && (auto || ib.pt > 0.9 || ib.t > 3.0)) ib.phase = 'windup', ib.wt = 0;
   }
   if (from && from.hasBall && ib.phase === 'windup') {
     let to = ib.to;
@@ -10167,7 +11264,7 @@ function reactToScore(shooter, pts, kind, opts) {
   if (!shooter) return;
   const big = pts === 3 || kind === 'dunk' || kind === 'oop' || !!(opts && (opts.andOne || opts.winner));
   const t = typeof simTime === 'number' ? simTime : 0;
-  startCelebrate(shooter, big ? 1.20 : 1.05);
+  if (!(kind === 'dunk' && shooter.sd && shooter.sd.bb)) startCelebrate(shooter, big ? 1.20 : 1.05); // v3z: no fist-pump hold after a bb dunk (straight back into play)
   if (typeof teamOf === 'function') {
     for (const q of teamOf(shooter.team)) {
       if (q === shooter) continue;
@@ -10197,3 +11294,5 @@ if (typeof window !== 'undefined') {
     tickReactions, reactToScore, isWinnerBasket, isHumanUser, autoplayCpu
   });
 }
+
+

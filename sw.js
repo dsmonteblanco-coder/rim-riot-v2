@@ -1,6 +1,6 @@
 /* Rim Riot service worker. Bump CACHE_VERSION on each production deploy so
    clients pick up new game files and models. */
-const CACHE_VERSION = 'rrv2-2026-11-30-v3k';
+const CACHE_VERSION = 'rrv2-2026-12-11-v4a-r1';
 const CACHE = 'rim-riot-v2-' + CACHE_VERSION;
 const PRECACHE = [
   './',
@@ -32,6 +32,8 @@ const PRECACHE = [
   './vendor/addons/environments/RoomEnvironment.js',
   './assets/hooper.glb',
   './assets/hooper_mocap.glb',
+  './assets/hooper_mx2.glb',
+  './assets/hooper_bb.glb',
   './vendor/addons/libs/meshopt_decoder.module.js',
   './assets/tex/wood_c.jpg',
   './assets/tex/wood_n.jpg',
@@ -91,7 +93,8 @@ const PRECACHE = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE)
-      .then(cache => cache.addAll(PRECACHE))
+      // r1: one missing file (e.g. a host without hooper_mx2.glb) used to fail the whole install → no offline play at all
+      .then(cache => Promise.all(PRECACHE.map(u => cache.add(u).catch(() => null))))
       .then(() => self.skipWaiting())
   );
 });
@@ -145,3 +148,5 @@ self.addEventListener('fetch', event => {
     })
   );
 });
+
+

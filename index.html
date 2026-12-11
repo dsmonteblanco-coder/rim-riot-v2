@@ -65,6 +65,7 @@
   <div class="btn ctl" id="b-turbo" data-id="turbo"><span>SPRINT</span></div>
   <div class="btn ctl" id="b-move" data-id="move"><span>CROSS</span></div>
   <div class="btn ctl" id="b-trick" data-id="trick"><span>TRICK</span></div>
+  <div class="btn ctl" id="b-dunk" data-id="dunk"><span>DUNK</span></div>
 </div>
 <div id="shotfb" class="hidden"><div id="sfarc"></div><div id="sftiming"></div><div id="sfcover"></div><div id="sfchance"></div></div>
 <div id="playpop" class="hidden"></div>
@@ -85,8 +86,9 @@
   <div id="settings">
     <label>GRAPHICS <select id="opt-quality"><option value="high">HIGH</option><option value="medium">MEDIUM</option><option value="low">LOW</option></select></label>
     <label>AUTO-SWITCH ON D <select id="opt-autoswitch"><option value="1">ON</option><option value="0">OFF</option></select></label>
+    <label>MOVEMENT <select id="opt-feel"><option value="balanced">BALANCED</option><option value="snappy">SNAPPY (OLD)</option></select></label>
     <label>SOUND <select id="opt-sound"><option value="1">ON</option><option value="0">OFF</option></select></label>
-    <label>CAMERA <select id="opt-camera"><option value="broadcast">BROADCAST</option><option value="close">CLOSE</option><option value="behind">BEHIND</option></select></label>
+    <label>CAMERA <select id="opt-camera"><option value="broadcast">BROADCAST</option><option value="close">CLOSE</option><option value="behind">BEHIND</option><option value="park">PARK (HIGH)</option></select></label>
     <label>PORTLAND <select id="opt-kit0"><option value="home">HOME (WHITE)</option><option value="away">AWAY (BLACK)</option></select></label>
     <label>LOS ANGELES <select id="opt-kit1"><option value="home">HOME (GOLD)</option><option value="away">AWAY (PURPLE)</option></select></label>
   </div>
@@ -101,7 +103,8 @@
   <h1>PAUSED</h1>
   <div id="pausesettings">
     <label>GRAPHICS <select id="opt-quality-pause"><option value="high">HIGH</option><option value="medium">MEDIUM</option><option value="low">LOW</option></select></label>
-    <label>CAMERA <select id="opt-camera-pause"><option value="broadcast">BROADCAST</option><option value="close">CLOSE</option><option value="behind">BEHIND</option></select></label>
+    <label>MOVEMENT <select id="opt-feel-pause"><option value="balanced">BALANCED</option><option value="snappy">SNAPPY (OLD)</option></select></label>
+    <label>CAMERA <select id="opt-camera-pause"><option value="broadcast">BROADCAST</option><option value="close">CLOSE</option><option value="behind">BEHIND</option><option value="park">PARK (HIGH)</option></select></label>
   </div>
   <button id="resume">RESUME</button>
   <button id="quit" class="secondary">QUIT TO MENU</button>
@@ -153,3 +156,5 @@ if ('serviceWorker' in navigator) {
 <script type="module" src="game.js"></script>
 </body>
 </html>
+
+

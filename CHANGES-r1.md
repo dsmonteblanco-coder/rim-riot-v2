@@ -1,0 +1,37 @@
+# Rim Riot v4a-r1: movement and physics refinements
+
+This build starts from v4a, the full code text built on 2026-12-08. Every change is marked `r1` in the code.
+The numbers below come from headless runs, with the same scripted stick input and the same seeds, before and after.
+
+## Movement (your player)
+- **New MOVEMENT setting** (menu and pause screen): BALANCED is the default. SNAPPY (OLD) is the exact v4a feel, so you can compare the two.
+- BALANCED: your player reaches stick speed in about 0.2 s (v4a took about 0.11 s). The acceleration cap is 21 m/s² (v4a was 38). Stops and cuts now carry a little momentum, so the legs can keep up.
+- Your body now turns to face the way you run. The average body-vs-run-direction error dropped from 14° to 6° (P90 from 44° to 22°). This removes most of the sideways "ice-skating" during cuts.
+- Plant-and-turn: on a big direction change, speed is held down until the hips come round, so the turn reads as a plant instead of a skate.
+- All the feel numbers are in one table, `FEEL_PRESETS`, near the top of game.js.
+
+## Contact and AI
+- **Invisible walls:** the body collision footprint is smaller. Opponents could get no closer than about 0.93 m; now they can get to about 0.77 m. Teammate spacing went from 1.2 m to 1.0 m, and the AI's swerve margins are smaller.
+- **AI weaving:** the steering side choice has more hysteresis. Direction flip-flops went from about 1.9 to 0.3 per minute.
+- **Unstuck peel-out:** the escape velocity now ramps in over about 0.15 s instead of snapping in a single step.
+- **Mid-air pushes:** players in the air are no longer shoved sideways by body contact.
+- **Shot-block takeoff:** a defender who jumps to block loses speed over 0.1 s instead of stopping dead in one step.
+
+## Ball
+- **Bounce spin was backwards.** In v4a, a ball with backspin shot *forward* on the bounce (3.0 → 4.2 m/s), and topspin died. The fix is a real friction model for a hollow ball, used on the floor, the rim and the glass. Backspin now checks up (3.0 → 1.3 m/s), topspin runs on, and a rolling ball spins the right way.
+- **Bank shots hit the glass twice.** A missed bank was reflected a second time back into the board, which played two board sounds and made it drop dead. It now bounces once.
+- **CPU in-and-out:** when a CPU miss slips into the cylinder, it now plays the rim sound and moves the rim and net. Before, it popped out silently.
+
+## Camera
+- **New PARK (HIGH) camera:** a high view from behind the offense, looking down the floor at the rim, like a pickup game. The camera swings ends on a change of possession. The broadcast camera is unchanged.
+
+## Performance
+- Physics step is about 27% cheaper: 0.52 ms down to 0.38 ms per 1/120 s step. The test-only overlap logging no longer runs in normal play, and collision pairs farther apart than 1.6 m are skipped.
+- **Offline cache fix:** before, one missing file made the whole offline cache fail. Now it is skipped.
+
+## Repo housekeeping
+- **Vendor file names:** files under `vendor/addons/` were all lowercase (`gltfloader.js`), but the code imports `GLTFLoader.js`. They are renamed to their real names, so the game loads on case-sensitive hosts such as GitHub and Cloudflare.
+- **Missing files:** `assets/hooper_mx2.glb` and `assets/hooper_bb.glb` (the v3s/v3t run, dribble and crossover clips) are **not in this repo**. Without them, the game falls back to the older clips. Copy them in from your live site's folder to get the full v4a animation.
+
+## Not changed
+- Gameplay odds, ratings, shot windows, AI play calling and the broadcast camera framing.

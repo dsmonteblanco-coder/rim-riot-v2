@@ -109,7 +109,7 @@ export function loadTeams() {
 export function saveTeams(t) { try { localStorage.setItem(KEY, JSON.stringify(t)); } catch (e) {} }
 export function loadOptions() {
   const mobile = isMobileClient();
-  const d = { quality: mobile ? 'medium' : 'high', autoSwitch: true, sound: true, kits: ['home', 'home'], camera: 'broadcast' };
+  const d = { quality: mobile ? 'medium' : 'high', autoSwitch: true, sound: true, kits: ['home', 'home'], camera: 'broadcast', feel: 'balanced' };
   try {
     let raw = localStorage.getItem(OPT);
     let fromLegacy = false;
@@ -119,7 +119,8 @@ export function loadOptions() {
     if (!['high', 'medium', 'low'].includes(o.quality)) o.quality = d.quality;
     if (!Array.isArray(o.kits) || o.kits.length < 2) o.kits = d.kits.slice();
     o.kits = [o.kits[0] === 'away' ? 'away' : 'home', o.kits[1] === 'away' ? 'away' : 'home'];
-    if (!['broadcast', 'close', 'behind'].includes(o.camera)) o.camera = 'broadcast';
+    if (!['broadcast', 'close', 'behind', 'park'].includes(o.camera)) o.camera = 'broadcast';
+    if (!['balanced', 'snappy'].includes(o.feel)) o.feel = 'balanced';
     // First launch after this fix: ignore a stored High from the previous options key on phones.
     if (fromLegacy && mobile && o.quality === 'high') o.quality = 'medium';
     if (fromLegacy) saveOptions(o);
@@ -301,3 +302,5 @@ export function openTeamSelect(options, onStart, onCancel) {
   render(); el.classList.remove('hidden');
   return el;
 }
+
+
