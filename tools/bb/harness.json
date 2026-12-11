@@ -127,13 +127,13 @@
     "n": 200,
     "hT": 13,
     "wr": 0,
-    "fT": 26
+    "fT": 21
    },
    "bb_dunk_l": {
     "n": 200,
     "hT": 20,
     "wr": 4,
-    "fT": 27
+    "fT": 21
    }
   }
  },
@@ -645,9 +645,9 @@
    "t": 1.133
   },
   "peak_ang_speed_dps": {
-   "v": 1248,
-   "bone": "LeftForeArm",
-   "t": 1.058
+   "v": 1055,
+   "bone": "RightArm",
+   "t": 1.25
   },
   "hf_residual": {
    "RightHand": {
@@ -655,8 +655,8 @@
     "max_mm": 8.281
    },
    "LeftHand": {
-    "rms_mm": 4.995,
-    "max_mm": 17.243
+    "rms_mm": 2.682,
+    "max_mm": 9.485
    },
    "RightFoot": {
     "rms_mm": 1.284,
@@ -706,14 +706,14 @@
    "t": 1.133
   },
   "peak_ang_speed_dps": {
-   "v": 1251,
-   "bone": "RightForeArm",
-   "t": 1.058
+   "v": 1055,
+   "bone": "LeftArm",
+   "t": 1.242
   },
   "hf_residual": {
    "RightHand": {
-    "rms_mm": 4.888,
-    "max_mm": 16.881
+    "rms_mm": 2.669,
+    "max_mm": 9.537
    },
    "LeftHand": {
     "rms_mm": 2.435,

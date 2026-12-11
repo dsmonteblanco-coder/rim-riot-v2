@@ -449,8 +449,8 @@ def overlay_dunk(F, rep):
         flex = ss(0.94, 1.06, t) * (1 - ss(1.12, 1.40, t)) * 35 * D
         fr['q']['mixamorigRightHand'] = fr['q']['mixamorigRightHand'] @ Q(V((1, 0, 0)), flex)
         # off arm comes up for balance
-        LT = P['mixamorigLeftArm'] + (up * 0.15 + fwd * 0.35 + V((0.25, 0, 0))).normalized() * 0.55
-        solve_arm(fr, 'Left', LT, None, None, 0.6 * w)
+        LT = P['mixamorigLeftArm'] + (up * 0.25 + fwd * 0.55 + V((0.12, 0, 0))).normalized() * 0.56
+        solve_arm(fr, 'Left', LT, None, V((0.7, -0.6, 0.0)).normalized(), w)   # fixed elbow plane: the arm passes straight
 
 FOOT0 = None
 def leg_extent(fr):

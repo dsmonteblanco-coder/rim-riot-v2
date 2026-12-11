@@ -39,4 +39,6 @@ a looping action, so `applyBb()`'s last baked frame used to be the first pose (a
 
 ## Results (harness.json, 120 Hz on the hooper rig after applyBb + armClampClip)
 Max velocity pop ≤ 2.5° per frame (dribble 0.8°), planted-foot slide p95 ≤ 0.11 m/s, planted feet within 8 mm of the
-floor, loop seam 0.05°, every event within one 60 fps frame. `sheet.html` + `shot.py` render key-frame contact sheets.
+floor, loop seam 0.05°, every event within one 60 fps frame. `sheet.html` + `shot.py` render key-frame contact sheets
+(`sheet_dribble_xo.png`, `sheet_shots.png`): `python3 -m http.server` in a folder holding the repo as `game/` and the
+build as `out/`, then `python3 shot.py '<rows json>' out.png [bb url]`.

@@ -8,7 +8,7 @@ const src = await (await fetch('./game/game.js')).text();
 const { applyBb, BB } = new Function('THREE', src.slice(src.indexOf('const ARMLIM'), src.indexOf('// Dribble clip time for a ball phase')) + '\nreturn { applyBb, BB };')(THREE);
 const L = () => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const load = u => new Promise((r, j) => L().load(u, r, undefined, j));
-const [g, bb] = await Promise.all([load('./game/assets/hooper.glb'), load('./out/hooper_bb.glb')]);
+const [g, bb] = await Promise.all([load('./game/assets/hooper.glb'), load(new URLSearchParams(location.search).get('bb') || './out/hooper_bb.glb')]);
 const clips = {}; for (const c of g.animations) clips[c.name] = c;
 applyBb(g.scene, bb, clips);
 const P = new URLSearchParams(location.search), W = 1800, rows = JSON.parse(P.get('rows')), TW = +P.get('tw') || 200, TH = +P.get('th') || 300;
