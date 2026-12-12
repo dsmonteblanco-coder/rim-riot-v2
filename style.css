@@ -74,21 +74,22 @@ body.touchdev .keyhelp{display:none}body.touchdev .touchhelp{display:block}
 #stickbase.idle{opacity:.45}
 #stickknob{position:absolute;left:50%;top:50%;width:42%;height:42%;margin:0;transform:translate(-50%,-50%);border-radius:50%;background:rgba(255,255,255,.3);border:2px solid rgba(255,255,255,.55)}
 .ctl{position:absolute;pointer-events:auto;transform-origin:center}
-#swipezone{width:52px;height:44px;min-width:44px;min-height:44px;border-radius:12px;border:2px solid rgba(255,255,255,.32);background:rgba(255,255,255,.1);display:flex;align-items:center;justify-content:center;text-align:center;font-size:8px;color:rgba(255,255,255,.7);letter-spacing:.4px;line-height:1.15}
-.btn{border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;letter-spacing:.4px;border:2px solid rgba(255,255,255,.5);text-shadow:1px 1px 0 #000;box-shadow:0 0 8px rgba(0,0,0,.35)}
-.btn.down{filter:brightness(1.6)}
-#b-shoot{width:92px;height:92px;min-width:72px;min-height:72px;background:rgba(255,110,20,.5);font-size:14px}
-#b-pass{width:70px;height:70px;min-width:56px;min-height:56px;background:rgba(30,140,255,.45);font-size:12px}
-#b-turbo{width:64px;height:64px;background:rgba(0,220,160,.4);font-size:10px}
-#b-move{width:54px;height:54px;background:rgba(180,80,255,.4);font-size:10px}
-#b-trick{display:none;width:56px;height:56px;background:rgba(255,60,140,.48);font-size:10px;letter-spacing:.3px}
+#swipezone{width:52px;height:44px;min-width:44px;min-height:44px;border-radius:12px;border:0;background:transparent;display:flex;align-items:center;justify-content:center;text-align:center;font-size:8px;color:rgba(255,255,255,.7);letter-spacing:.4px;line-height:1.15}
+/* v4c: 2K-mobile buttons: dark glass, white labels, the action colour only on the ring, so the court shows through */
+.btn{--c:255,255,255;border-radius:50%;display:flex;align-items:center;justify-content:center;font:800 11px/1 Arial,sans-serif;letter-spacing:.6px;color:rgba(255,255,255,.92);border:2px solid rgba(var(--c),.85);background:rgba(12,14,18,.34)!important;box-shadow:inset 0 0 0 3px rgba(var(--c),.16),0 2px 10px rgba(0,0,0,.35);text-shadow:0 1px 2px rgba(0,0,0,.8);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px);opacity:.88;transition:transform .06s,background .06s,opacity .1s}
+.btn.down{filter:none;opacity:1;transform:scale(.94);background:rgba(var(--c),.42)!important}
+#b-shoot{--c:255,122,26;width:88px;height:88px;min-width:72px;min-height:72px;font-size:14px}
+#b-pass{--c:60,160,255;width:66px;height:66px;min-width:56px;min-height:56px;font-size:12px}
+#b-turbo{--c:40,220,150;width:58px;height:58px;font-size:10px}
+#b-move{--c:190,110,255;width:52px;height:52px;font-size:10px}
+#b-trick{--c:255,80,150;display:none;width:52px;height:52px;font-size:10px;letter-spacing:.3px}
 #touch.can-trick:not(.def) #b-trick{display:flex}
 body.editing #b-trick{display:flex}
 #b-trick.cooling{opacity:.45}
-#b-dunk{width:60px;height:60px;background:rgba(255,190,0,.5);font-size:11px;letter-spacing:.3px}
+#b-dunk{--c:255,200,40;width:56px;height:56px;font-size:11px;letter-spacing:.3px}
 body:not(.editing) #touch.def #b-dunk{display:none}
-#touch.def #b-shoot{background:rgba(230,40,60,.5)}
-#touch.def #b-pass{background:rgba(255,200,0,.45)}
+#touch.def #b-shoot{--c:240,60,70}
+#touch.def #b-pass{--c:255,200,40}
 body:not(.editing) #touch.def #b-move{display:none}
 body:not(.editing) #touch.def #b-trick{display:none}
 #layout{position:fixed;inset:0;z-index:30;pointer-events:none}

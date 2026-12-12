@@ -438,28 +438,35 @@ const glassMat = new THREE.MeshPhysicalMaterial({ map: boardTex(), transparent: 
 const rimMat = new THREE.MeshStandardMaterial({ color: 0xff3b0a, roughness: 0.18, metalness: 0.82, envMapIntensity: 1.4 });
 const steelMat = new THREE.MeshStandardMaterial({ color: 0x2a2d33, roughness: 0.28, metalness: 0.82, envMapIntensity: 1.1 });
 const padMat = s => new THREE.MeshStandardMaterial({ color: new THREE.Color(s > 0 ? TEAMS[1].primary : TEAMS[0].primary), roughness: 0.7 });
+const stanPad = new THREE.MeshStandardMaterial({ color: 0x17181d, roughness: 0.62, metalness: 0.05 }); // v4c: foam padding
 const nets = [];
 for (let h = 0; h < 2; h++) {
   const s = h === 0 ? 1 : -1, hp = HOOP[h], grp = new THREE.Group(); world.add(grp);
   const pm = padMat(s);
-  const plate = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.08, 1.95), steelMat);
-  plate.position.set(s * (HL + 2.15), 0.04, 0); plate.castShadow = true; grp.add(plate);
-  const base = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.18, 1.7), pm);
-  base.position.set(s * (HL + 2.15), 0.63, 0); base.castShadow = true; grp.add(base);
-  const pole = new THREE.Mesh(new THREE.BoxGeometry(0.46, 3.2, 0.46), pm);
-  pole.position.set(s * (HL + 2.08), 2.2, 0); pole.castShadow = true; grp.add(pole);
-  const arm = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.15, 0.15), steelMat);
-  arm.position.set(s * (HL + 0.62), 4.16, 0); arm.rotation.z = s * -0.16; arm.castShadow = true; grp.add(arm);
-  const brace = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.07, 0.07), steelMat);
-  brace.position.set(s * (HL + 0.88), 3.58, 0); brace.rotation.z = s * 0.30; grp.add(brace);
+  // v4c: NBA-style stanchion (2K look): a dark padded base and one padded boom that rises behind the baseline and reaches
+  // over to the backboard, beveled like foam padding, with a thin team-colour trim. Was team-coloured boxes (a white or
+  // yellow tower with a stick arm). Built for the +x hoop and turned 180° for the other one. Footprint unchanged.
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.06, 1.95), steelMat);
+  plate.position.set(s * (HL + 2.15), 0.03, 0); grp.add(plate);
+  const padX = (pts, depth, bev) => { const sh = new THREE.Shape(); pts.forEach(([u, y], i) => i ? sh.lineTo(u, y) : sh.moveTo(u, y));
+    const g = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: true, bevelThickness: bev, bevelSize: bev, bevelSegments: 2, curveSegments: 4 });
+    g.translate(0, 0, -depth / 2); g.computeVertexNormals(); return g; };
+  const base = new THREE.Mesh(padX([[-0.74, 0.06], [0.74, 0.06], [0.74, 1.06], [-0.66, 1.1]], 1.6, 0.06), stanPad);
+  base.position.set(s * (HL + 2.15), 0, 0); base.rotation.y = s > 0 ? 0 : Math.PI; base.castShadow = true; grp.add(base);
+  const pole = new THREE.Mesh(padX([[1.98, 1.0], [2.82, 1.0], [2.82, 3.66], [2.56, 4.0], [-0.84, 3.88], [-0.84, 3.38], [1.58, 3.27], [1.98, 2.88]], 0.52, 0.05), stanPad);
+  pole.position.set(s * HL, 0, 0); pole.rotation.y = s > 0 ? 0 : Math.PI; pole.castShadow = true; grp.add(pole);
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.07, 1.74), pm);   // team-colour band round the top of the base
+  trim.position.set(s * (HL + 2.15), 1.02, 0); grp.add(trim);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.46, 0.34), steelMat);  // steel bracket from the boom to the board
+  arm.position.set(s * (BOARD_X + s * 0.2), 3.6, 0); grp.add(arm);
   const frame = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.14, 1.90), steelMat);
   frame.position.set(s * (BOARD_X + s * 0.022), 2.9 + 0.535, 0); grp.add(frame);
   const board = new THREE.Mesh(new THREE.BoxGeometry(0.028, 1.07, 1.83), glassMat);
   board.position.set(s * BOARD_X, 2.9 + 0.535, 0); grp.add(board);
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.16, 1.90), pm);
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.16, 1.90), stanPad);
   pad.position.set(s * BOARD_X, 2.90, 0); grp.add(pad);
   for (const z of [-0.955, 0.955]) {
-    const sp = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.14, 0.08), pm);
+    const sp = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.14, 0.08), stanPad);
     sp.position.set(s * BOARD_X, 2.9 + 0.535, z); grp.add(sp);
   }
   const rimG = new THREE.Group(); rimG.position.copy(hp); grp.add(rimG);
@@ -468,7 +475,7 @@ for (let h = 0; h < 2; h++) {
   const brkL = Math.abs(BOARD_X - RIM_X) - RIM_R + 0.04; // v3y: from the ring's back edge to the board (it used to run through the hoop centre)
   const brk = new THREE.Mesh(new THREE.BoxGeometry(brkL, 0.045, 0.15), rimMat);
   brk.position.set(s * (RIM_R - 0.02 + brkL * 0.5), -0.01, 0); rimG.add(brk);
-  nets.push(makeNet(hp)); hoopParts.push({ grp, base, pole, pad, rimG, rim, brk, flex: 0, rattle: 0, s, board, frame, bx0: board.position.x, fx0: frame.position.x, px0: pad.position.x, bshake: 0 });
+  nets.push(makeNet(hp)); hoopParts.push({ grp, base, pole, trim, pad, rimG, rim, brk, flex: 0, rattle: 0, s, board, frame, bx0: board.position.x, fx0: frame.position.x, px0: pad.position.x, bshake: 0 });
 }
 function makeNet(c) {
   const NR = 9, NS = 16, pts = [], cons = [];
@@ -596,55 +603,122 @@ function updateHoops(dt) {
 }
 
 // stands + crowd (instanced)
+// v4c: seated fans built from low-poly parts (head + hair, neck, shoulders, torso, arms, thighs; shins + shoes in High) on
+// stadium chairs. Was a capsule with a ball head standing on the risers (the "pill crowd"). One instanced draw for the fans,
+// one for the chairs; skin / shirt / pants / hair colours are per-instance attributes, so the crowd matches the matchup.
+// On big plays (uHype) fans stand and pump their arms (vertex shader, no CPU work).
 const crowdU = { uTime: { value: 0 }, uHype: { value: 0 } };
+const FAN_PART = { skin: 0, shirt: 1, pants: 2, hair: 3, shoes: 4 };
+function fanParts(lite, legs) {
+  // facing +z, origin = the seat surface; returns { part: [non-indexed geometries with aArm] }
+  const P = { skin: [], shirt: [], pants: [], hair: [], shoes: [] };
+  const put = (k, g, x, y, z, arm = 0, sz) => {
+    if (sz) g.scale(sz[0], sz[1], sz[2]);
+    g.translate(x, y, z); const n0 = g.index ? g.toNonIndexed() : g; const n = n0.attributes.position.count;
+    n0.setAttribute('aArm', new THREE.BufferAttribute(new Float32Array(n).fill(arm), 1)); P[k].push(n0);
+  };
+  const seg = lite ? 5 : 7;
+  put('pants', new THREE.BoxGeometry(0.36, 0.15, 0.44), 0, 0.075, 0.12);                                   // thighs
+  put('shirt', new THREE.CylinderGeometry(0.168, 0.15, 0.47, seg), 0, 0.36, -0.01, 0, [1, 1, 0.62]);        // torso
+  if (!lite) put('shirt', new THREE.BoxGeometry(0.42, 0.09, 0.19), 0, 0.6, -0.01);                           // shoulders
+  for (const sx of [-1, 1]) {
+    put('shirt', new THREE.BoxGeometry(0.085, 0.27, 0.095), sx * 0.226, 0.47, 0, sx);                       // upper arm
+    put('skin', new THREE.BoxGeometry(0.075, 0.075, 0.27), sx * 0.21, 0.335, 0.12, sx);                     // forearm on the lap
+    if (legs) {   // shins angle forward from the knee (feet out in front), so the pose reads as seated, not standing
+      put('pants', new THREE.BoxGeometry(0.115, 0.42, 0.12).rotateX(-0.35), sx * 0.1, -0.197, 0.402);       // shin
+      put('shoes', new THREE.BoxGeometry(0.115, 0.07, 0.21), sx * 0.1, -0.43, 0.52);                         // shoe
+    }
+  }
+  if (!lite) put('skin', new THREE.CylinderGeometry(0.047, 0.052, 0.1, 6, 1, true), 0, 0.69, 0);           // neck
+  put('skin', new THREE.SphereGeometry(0.103, lite ? 6 : 8, lite ? 4 : 6), 0, 0.81, 0.012, 0, [1, 1.13, 1.04]); // head
+  put('hair', new THREE.SphereGeometry(0.11, lite ? 6 : 8, lite ? 2 : 3, 0, Math.PI * 2, 0, Math.PI * 0.52), 0, 0.826, -0.008, 0, [1, 1.08, 1.05]);
+  // lean the upper body back a little against the chair (pivot at the hips)
+  for (const k of ['shirt', 'skin', 'hair']) for (const g of P[k]) { g.translate(0, -0.13, 0.05); g.rotateX(-0.09); g.translate(0, 0.13, -0.05); }
+  return P;
+}
+function chairGeo(lite) {
+  const parts = [new THREE.BoxGeometry(0.46, 0.06, 0.42).translate(0, 0.4, 0.01), new THREE.BoxGeometry(0.46, 0.44, 0.05).translate(0, 0.64, -0.2)];
+  if (!lite) parts.push(new THREE.BoxGeometry(0.05, 0.4, 0.38).translate(-0.21, 0.2, 0), new THREE.BoxGeometry(0.05, 0.4, 0.38).translate(0.21, 0.2, 0));
+  return mergeGeometries(parts, false);
+}
+const SEAT_H = 0.43; // seat surface above the riser / floor
 function buildStands() {
   const riserMat = new THREE.MeshStandardMaterial({ color: 0x0a0b0f, roughness: 0.9 });
-  const seatMat = new THREE.MeshStandardMaterial({ color: 0x1a0709, roughness: 0.82 });
-  const seats = [];
+  const seatMat = new THREE.MeshStandardMaterial({ color: 0x14070a, roughness: 0.82 });
+  const slots = []; // [x, floorY, z, ry, occupied, row]
   const addSection = (cx, cz, len, rows, dir, rot) => {
     for (let r = 0; r < rows; r++) {
       const off = 1.0 + r * 0.95, y = 0.35 + r * 0.5;
       const step = new THREE.Mesh(new THREE.BoxGeometry(len, y * 2, 0.95), r % 2 ? riserMat : seatMat);
       step.position.set(cx + dir[0] * off, y - 0.35 + 0.0, cz + dir[1] * off); step.rotation.y = rot; world.add(step);
-      const n = Math.floor(len / 0.62);
+      const n = Math.floor(len / 0.6);
       for (let i = 0; i < n; i++) {
-        if (Math.random() < (r > 6 ? 0.38 : 0.16)) continue;
         const t = (i + 0.5) / n - 0.5, lx = t * len;
-        const x = cx + dir[0] * off + Math.cos(rot) * lx, z = cz + dir[1] * off - Math.sin(rot) * lx;
-        seats.push([x + rand(-0.06, 0.06), y * 2 - 0.35, z + rand(-0.06, 0.06), rot + (dir[1] !== 0 ? (dir[1] < 0 ? 0 : Math.PI) : (dir[0] < 0 ? Math.PI / 2 : -Math.PI / 2))]);
+        const x = cx + dir[0] * (off + 0.12) + Math.cos(rot) * lx, z = cz + dir[1] * (off + 0.12) - Math.sin(rot) * lx;
+        const ry = rot + (dir[1] !== 0 ? (dir[1] < 0 ? 0 : Math.PI) : (dir[0] < 0 ? Math.PI / 2 : -Math.PI / 2));
+        slots.push([x, y * 2 - 0.35, z, ry, Math.random() >= (LITE ? (r > 6 ? 0.45 : 0.2) : (r > 8 ? 0.3 : 0.1)), r]); // phones: upper rows thinner (a few px tall)
       }
     }
   };
   addSection(0, -(HW + 3.4), 38, 13, [0, -1], 0);
   addSection(HL + 4.6, 0, 24, 10, [1, 0], Math.PI / 2);
   addSection(-(HL + 4.6), 0, 24, 10, [-1, 0], Math.PI / 2);
-  // courtside row (near side, low)
-  for (let i = 0; i < 40; i++) { const x = -15 + i * 0.75; if (Math.abs(x) < 1.5) continue; seats.push([x, 0, HW + 2.2, Math.PI]); }
-  const N = seats.length;
-  // hooper35: phone path uses coarser crowd primitives (−~45% crowd triangles; they are a few pixels tall)
-  const bodyG = LITE ? new THREE.CapsuleGeometry(0.21, 0.4, 1, 5) : new THREE.CapsuleGeometry(0.21, 0.4, 2, 6); bodyG.translate(0, 0.62, 0);
-  const headG = LITE ? new THREE.SphereGeometry(0.122, 6, 4) : new THREE.SphereGeometry(0.122, 8, 6); headG.translate(0, 1.1, 0);
-  const mk = (geo, col) => {
-    const m = new THREE.MeshStandardMaterial({ roughness: 0.8, color: 0xb8b8b8 }); // r1: stands a step darker than the court
-    m.onBeforeCompile = sh => {
-      Object.assign(sh.uniforms, crowdU);
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime; uniform float uHype; attribute float aRand;')
-        .replace('#include <begin_vertex>', `#include <begin_vertex>
-          float ph = uTime * (2.0 + aRand * 3.0) + aRand * 60.0; float stand = step(0.55 - uHype * 0.45, fract(aRand * 13.7));
-          transformed.y += (abs(sin(ph)) * (0.03 + uHype * 0.22) + stand * uHype * 0.28);`);
-    };
-    const im = new THREE.InstancedMesh(geo, m, N); const rnd = new Float32Array(N);
-    const M4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = V3();
-    for (let i = 0; i < N; i++) {
-      const [x, y, z, ry] = seats[i]; const s = rand(0.92, 1.08); sc.set(s, s, s); q.setFromAxisAngle(_v1.set(0, 1, 0), ry);
-      M4.compose(_v2.set(x, y, z), q, sc); im.setMatrixAt(i, M4); im.setColorAt(i, col(i)); rnd[i] = Math.random();
-    }
-    geo.setAttribute('aRand', new THREE.InstancedBufferAttribute(rnd, 1));
-    im.instanceMatrix.needsUpdate = true; im.frustumCulled = true; im.geometry.computeBoundingSphere(); if (im.geometry.boundingSphere) im.geometry.boundingSphere.radius = 80; world.add(im); return im;
+  // courtside row (near side, on the floor, behind the camera)
+  for (let i = 0; i < 40; i++) { const x = -15 + i * 0.75; if (Math.abs(x) < 1.5) continue; slots.push([x, 0, HW + 2.2, Math.PI, true, 0]); }
+  const M4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = V3(), up = V3(0, 1, 0);
+  // chairs (every slot, empty ones too)
+  { const cg = chairGeo(LITE), cm = new THREE.MeshStandardMaterial({ color: new THREE.Color(TEAMS[0].primary).lerp(new THREE.Color(0x15161a), 0.88), roughness: 0.55, metalness: 0.1 });
+    const im = new THREE.InstancedMesh(cg, cm, slots.length);
+    slots.forEach(([x, y, z, ry], i) => { q.setFromAxisAngle(up, ry); M4.compose(_v2.set(x, y, z), q, sc.set(1, 1, 1)); im.setMatrixAt(i, M4); });
+    im.instanceMatrix.needsUpdate = true; im.computeBoundingSphere(); world.add(im); crowdChairs = im; }
+  // fans
+  const fans = slots.filter(sl => sl[4]), N = fans.length;
+  const parts = fanParts(LITE, !LITE), list = [];
+  for (const k in parts) for (const g of parts[k]) { const n = g.attributes.position.count; g.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(n).fill(FAN_PART[k]), 1)); list.push(g); }
+  const geo = mergeGeometries(list, false);
+  const iShirt = new Float32Array(N * 3), iSkin = new Float32Array(N * 3), iPants = new Float32Array(N * 3), iHair = new Float32Array(N * 3), rnd = new Float32Array(N);
+  const c = new THREE.Color(), set = (arr, i, col, k) => { arr[i * 3] = col.r * k; arr[i * 3 + 1] = col.g * k; arr[i * 3 + 2] = col.b * k; };
+  const PANTS = [0x1c2433, 0x111216, 0x2b3a55, 0x4a4136, 0x2a2a2e, 0x6b5a45], HAIR = [0x0d0a08, 0x1e140c, 0x3a2614, 0x6b4a2a, 0xb08a52, 0x7a7a7a];
+  const im = new THREE.InstancedMesh(geo, null, N);
+  for (let i = 0; i < N; i++) {
+    const [x, y, z, ry, , row] = fans[i];
+    const s = rand(0.93, 1.07); q.setFromAxisAngle(up, ry + rand(-0.12, 0.12)); M4.compose(_v2.set(x + rand(-0.04, 0.04), y + SEAT_H, z), q, sc.set(s, s, s)); im.setMatrixAt(i, M4);
+    const dim = 1 - Math.min(row, 12) * 0.03;                       // upper rows a touch darker (the light falls off)
+    const r = Math.random();
+    c.set(r < 0.42 ? TEAMS[0].primary : r < 0.56 ? TEAMS[0].secondary : r < 0.68 ? TEAMS[1].primary : 0xffffff);
+    if (r >= 0.68) c.setHSL(Math.random(), rand(0.05, 0.45), rand(0.12, 0.72));
+    set(iShirt, i, c, dim);
+    const skin = new THREE.Color(RO.SKIN_TONES[Math.random() * 6 | 0]); set(iSkin, i, skin, dim * 0.92);
+    set(iPants, i, c.set(PANTS[Math.random() * PANTS.length | 0]), dim);
+    set(iHair, i, Math.random() < 0.1 ? skin : c.set(HAIR[Math.random() * HAIR.length | 0]), dim * (Math.random() < 0.1 ? 0.92 : 1));
+    rnd[i] = Math.random();
+  }
+  for (const [k, arr] of [['iShirt', iShirt], ['iSkin', iSkin], ['iPants', iPants], ['iHair', iHair]]) geo.setAttribute(k, new THREE.InstancedBufferAttribute(arr, 3));
+  geo.setAttribute('aRand', new THREE.InstancedBufferAttribute(rnd, 1));
+  const m = new THREE.MeshStandardMaterial({ roughness: 0.82, color: 0x7c7c7c }); // v4c: stands well under the court (2K: a lit stage in a dark house)
+  m.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, crowdU);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>
+      uniform float uTime; uniform float uHype; attribute float aRand; attribute float aPart; attribute float aArm;
+      attribute vec3 iShirt; attribute vec3 iSkin; attribute vec3 iPants; attribute vec3 iHair; varying vec3 vFan;`)
+      .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+        float fanUp = step(0.64 - uHype * 0.52, fract(aRand * 13.7)) * smoothstep(0.06, 0.45, uHype);
+        float fanRaise = fanUp * (0.62 + 0.38 * sin(uTime * (5.0 + aRand * 3.0) + aRand * 40.0));
+        fanRaise = max(fanRaise, step(0.965, fract(aRand * 31.0)) * (0.5 + 0.5 * sin(uTime * 1.1 + aRand * 9.0)) * 0.75);
+        float fanA = -2.65 * fanRaise, fanC = cos(fanA), fanS = sin(fanA);
+        if (aArm != 0.0) objectNormal = vec3(objectNormal.x, objectNormal.y * fanC - objectNormal.z * fanS, objectNormal.y * fanS + objectNormal.z * fanC);`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        if (aArm != 0.0) { vec3 p0 = vec3(aArm * 0.226, 0.6, 0.0); vec3 r = transformed - p0;
+          transformed = p0 + vec3(r.x + aArm * 0.05 * fanRaise, r.y * fanC - r.z * fanS, r.y * fanS + r.z * fanC); }
+        float ph = uTime * (1.6 + aRand * 2.4) + aRand * 60.0;
+        transformed.y += abs(sin(ph)) * (0.01 + uHype * 0.05) + fanUp * 0.3;
+        vFan = aPart < 0.5 ? iSkin : (aPart < 1.5 ? iShirt : (aPart < 2.5 ? iPants : (aPart < 3.5 ? iHair : vec3(0.06))));`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vFan;')
+      .replace('vec4 diffuseColor = vec4( diffuse, opacity );', 'vec4 diffuseColor = vec4( diffuse * vFan, opacity );');
   };
-  const shirtCols = () => { const r = Math.random(); return r < 0.4 ? new THREE.Color(TEAMS[0].primary) : r < 0.55 ? new THREE.Color(TEAMS[0].secondary) : r < 0.72 ? new THREE.Color(TEAMS[1].primary).offsetHSL(0, 0, 0.08) : new THREE.Color().setHSL(Math.random(), rand(0.05, 0.4), rand(0.15, 0.75)); };
-  mk(bodyG, shirtCols); mk(headG, () => new THREE.Color(RO.SKIN_TONES[Math.random() * 6 | 0]).multiplyScalar(0.85));
+  im.material = m; im.instanceMatrix.needsUpdate = true; im.frustumCulled = true; im.computeBoundingSphere(); world.add(im); crowdFans = im;
 }
+let crowdFans = null, crowdChairs = null;
 buildStands();
 
 // arena shell, rafters, jumbotron, light shafts, contact shadows
@@ -729,8 +803,9 @@ ledTex.wrapS = THREE.RepeatWrapping; ledTex.repeat.set(3, 1);
 const ledMat = new THREE.MeshBasicMaterial({ map: ledTex, color: 0xffffff });
 ledMat.color.multiplyScalar(2.2); // HDR for bloom
 const ledHouse = new THREE.MeshStandardMaterial({ color: 0x070708, roughness: 0.7, metalness: 0.15 });
-const led = new THREE.Mesh(new THREE.PlaneGeometry(38, 0.82), ledMat); led.position.set(0, 0.5, -(HW + 2.72)); world.add(led);
-const ledBack = new THREE.Mesh(new THREE.BoxGeometry(38.4, 1.02, 0.22), ledHouse); ledBack.position.set(0, 0.5, -(HW + 2.86)); world.add(ledBack);
+// v4c: the far ribbon sits on the stands' front wall (0.55-1.5 m), so it reads over the courtside heads instead of behind them
+const led = new THREE.Mesh(new THREE.PlaneGeometry(38, 0.86), ledMat); led.position.set(0, 1.08, -(HW + 3.3)); world.add(led);
+const ledBack = new THREE.Mesh(new THREE.BoxGeometry(38.4, 1.5, 0.22), ledHouse); ledBack.position.set(0, 0.75, -(HW + 3.44)); world.add(ledBack);
 const ledNear = new THREE.Mesh(new THREE.PlaneGeometry(36, 0.55), ledMat); ledNear.position.set(0, 0.32, HW + 1.85); ledNear.rotation.y = Math.PI; world.add(ledNear);
 const ledNearH = new THREE.Mesh(new THREE.BoxGeometry(36.3, 0.7, 0.18), ledHouse); ledNearH.position.set(0, 0.32, HW + 1.96); world.add(ledNearH);
 const ledUp = new THREE.Mesh(new THREE.PlaneGeometry(40, 0.9), ledMat); ledUp.position.set(0, 7.3, -(HW + 3.4 + 13 * 0.95 + 0.5)); world.add(ledUp);
@@ -749,19 +824,21 @@ for (let i = -3; i <= 3; i++) for (const z of [-5, 5]) { const l = new THREE.Mes
 // Everything is merged per material: ~6 draw calls in all. Jersey colors follow the matchup (updateCourtside()).
 const courtside = { jersey: [], skin: null };
 function buildCourtside() {
-  const parts = { dark: [], seat: [], skin: [], fan: [], j0: [], j1: [], lens: [] };
+  const parts = { dark: [], seat: [], skin: [], fan: [], j0: [], j1: [], lens: [], hair: [] };
   const add = (key, geo, x, y, z, ry = 0, col) => {
+    if (geo.index) geo = geo.toNonIndexed(); if (geo.attributes.aArm) geo.deleteAttribute('aArm');
     geo.rotateY(ry); geo.translate(x, y, z);
     if (col) { const c = new THREE.Color(col), n = geo.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) { a[i * 3] = c.r; a[i * 3 + 1] = c.g; a[i * 3 + 2] = c.b; } geo.setAttribute('color', new THREE.BufferAttribute(a, 3)); }
     parts[key].push(geo);
   };
-  // seated person facing +ry (0 = facing +z, toward the court from the far side)
+  // seated person facing +ry (0 = facing +z, toward the court from the far side). v4c: the same low-poly fan as the stands
+  // (was a capsule on stacked boxes, which read as figures standing on stools in front of the LED ribbon).
+  const HAIRC = ['#0d0a08', '#1e140c', '#3a2614', '#6b4a2a', '#7a7a7a'];
   const seated = (x, z, ry, shirtKey, shirtCol, tall = 1) => {
-    const fx = Math.sin(ry), fz = Math.cos(ry);
-    add(shirtKey, new THREE.CapsuleGeometry(0.2 * tall, 0.34 * tall, 2, 6), x, 0.82 * tall, z, ry, shirtCol);           // torso
-    add('dark', new THREE.BoxGeometry(0.36, 0.16, 0.42), x + fx * 0.16, 0.5, z + fz * 0.16, ry);                       // thighs
-    add('dark', new THREE.BoxGeometry(0.3, 0.48, 0.14), x + fx * 0.38, 0.24, z + fz * 0.38, ry);                       // shins
-    add('skin', new THREE.SphereGeometry(0.115 * tall, 8, 6), x, 1.2 * tall + 0.04, z, 0, RO.SKIN_TONES[(Math.random() * 6) | 0]);
+    const P = fanParts(false, true), skin = RO.SKIN_TONES[(Math.random() * 6) | 0], hair = Math.random() < 0.12 ? skin : HAIRC[(Math.random() * 5) | 0];
+    const put = (key, g, col) => { if (tall !== 1) g.scale(tall, tall, tall); add(key, g, x, 0.47 + (tall - 1) * 0.47, z, ry, col); };
+    P.shirt.forEach(g => put(shirtKey, g, shirtCol)); P.skin.forEach(g => put('skin', g, skin));
+    P.pants.forEach(g => put('dark', g)); P.shoes.forEach(g => put('dark', g)); P.hair.forEach(g => put('hair', g, hair));
   };
   const T = HW + 1.62; // far-side courtside line (bench / table)
   // scorer's table at midcourt
@@ -772,33 +849,36 @@ function buildCourtside() {
     for (let i = 0; i < 8; i++) {
       const x = side * (3.2 + i * 0.78);
       add('seat', new THREE.BoxGeometry(0.5, 0.08, 0.48), x, 0.46, -T, 0);
-      add('seat', new THREE.BoxGeometry(0.5, 0.55, 0.07), x, 0.75, -T - 0.24, 0);
+      add('seat', new THREE.BoxGeometry(0.52, 0.72, 0.09), x, 0.84, -T - 0.25, 0);
       if (i < 6 && i !== 2) seated(x, -T + 0.02, 0, key, null, 1.12);
     }
   }
   // courtside fans past the benches (far side) — reuse the crowd palette
   for (const s of [-1, 1]) for (let i = 0; i < 6; i++) {
-    const x = s * (10.2 + i * 0.7); add('seat', new THREE.BoxGeometry(0.5, 0.08, 0.48), x, 0.46, -T, 0);
+    const x = s * (10.2 + i * 0.7); add('seat', new THREE.BoxGeometry(0.5, 0.08, 0.48), x, 0.46, -T, 0); add('seat', new THREE.BoxGeometry(0.52, 0.72, 0.09), x, 0.84, -T - 0.25, 0);
     seated(x, -T + 0.02, 0, 'fan', new THREE.Color().setHSL(Math.random(), rand(0.15, 0.6), rand(0.25, 0.7)).getStyle());
   }
-  // photographers kneeling on both baselines, cameras on the court
-  for (const s of [-1, 1]) for (const z of [-5.0, -3.6, -2.2, 2.2, 3.6, 5.0]) {
+  // photographers on low stools on both baselines, cameras up (v4c: the fan body; was a capsule on a box)
+  for (const sd of [-1, 1]) for (const z of [-5.0, -3.6, -2.2, 2.2, 3.6, 5.0]) {
     if (Math.random() < 0.3) continue;
-    const x = s * (HL + 1.0), ry = s > 0 ? -Math.PI / 2 : Math.PI / 2, fx = Math.sin(ry);
-    add('fan', new THREE.CapsuleGeometry(0.19, 0.26, 2, 6), x, 0.58, z, ry, '#1b1d22');
-    add('dark', new THREE.BoxGeometry(0.36, 0.2, 0.5), x, 0.18, z, ry);
-    add('skin', new THREE.SphereGeometry(0.11, 8, 6), x + fx * 0.04, 0.95, z, 0, RO.SKIN_TONES[(Math.random() * 6) | 0]);
-    add('dark', new THREE.BoxGeometry(0.16, 0.13, 0.14), x + fx * 0.2, 0.92, z, ry);
-    const lens = new THREE.CylinderGeometry(0.045, 0.05, 0.3, 10); lens.rotateX(Math.PI / 2); add('lens', lens, x + fx * 0.42, 0.92, z, ry);
+    const x = sd * (HL + 1.05), ry = sd > 0 ? -Math.PI / 2 : Math.PI / 2, fx = Math.sin(ry);
+    add('dark', new THREE.CylinderGeometry(0.16, 0.18, 0.3, 8), x, 0.15, z);                                           // stool
+    const P = fanParts(false, true), skin = RO.SKIN_TONES[(Math.random() * 6) | 0];
+    const put = (key, g, col) => { g.scale(1, 0.92, 0.82); add(key, g, x, 0.31, z, ry, col); };
+    P.shirt.forEach(g => put('fan', g, '#1b1d22')); P.skin.forEach(g => put('skin', g, skin));
+    P.pants.forEach(g => put('dark', g)); P.shoes.forEach(g => put('dark', g)); P.hair.forEach(g => put('hair', g, '#15100c'));
+    add('dark', new THREE.BoxGeometry(0.16, 0.13, 0.14), x + fx * 0.2, 1.06, z, ry);                                   // body
+    const lens = new THREE.CylinderGeometry(0.045, 0.05, 0.3, 10); lens.rotateX(Math.PI / 2); add('lens', lens, x + fx * 0.4, 1.06, z, ry);
   }
   const mats = {
     dark: new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.85 }),
-    seat: new THREE.MeshStandardMaterial({ color: 0x23252b, roughness: 0.6, metalness: 0.2 }),
+    seat: new THREE.MeshStandardMaterial({ color: 0x2c2f37, roughness: 0.5, metalness: 0.2 }),
     skin: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }),
     fan: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 }),
     j0: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }),
     j1: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }),
     lens: new THREE.MeshStandardMaterial({ color: 0x0b0b0d, roughness: 0.25, metalness: 0.6 }),
+    hair: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 }),
   };
   for (const k in parts) {
     if (!parts[k].length) continue;
@@ -813,8 +893,8 @@ function buildCourtside() {
   const padLed = new THREE.MeshBasicMaterial({ map: padTex, color: new THREE.Color(0xffffff).multiplyScalar(2.0) });
   for (const h of hoopParts) {
     const bx = h.base.position.x, s = h.s;
-    const front = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.95), padLed); front.position.set(bx - s * 0.805, 0.66, 0); front.rotation.y = s > 0 ? -Math.PI / 2 : Math.PI / 2; world.add(front);
-    for (const zs of [-1, 1]) { const side = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 0.95), padLed); side.position.set(bx, 0.66, zs * 0.855); side.rotation.y = zs > 0 ? 0 : Math.PI; world.add(side); }
+    const front = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.95), padLed); front.position.set(bx - s * 0.815, 0.6, 0); front.rotation.y = s > 0 ? -Math.PI / 2 : Math.PI / 2; world.add(front);
+    for (const zs of [-1, 1]) { const side = new THREE.Mesh(new THREE.PlaneGeometry(1.45, 0.95), padLed); side.position.set(bx, 0.62, zs * 0.875); side.rotation.y = zs > 0 ? 0 : Math.PI; world.add(side); }
   }
   updateCourtside();
 }
@@ -5191,6 +5271,9 @@ function callout(txt, sub = '', ms = 1300) {
   const okT = CALLOUT_OK.test(String(txt));
   if (callLog.length < 400) callLog.push([typeof simTime === 'number' ? +simTime.toFixed(2) : 0, String(txt).replace(/<[^>]+>/g, ''), okT ? 1 : 0]);
   if (!okT) return;
+  // v4c: routine dead-ball notes (inbounds) go to the top ticker only, like a broadcast lower third; the big centre
+  // callout over the court is kept for moments (fouls, end of quarter, free throws...). INBOUNDS showed twice at once.
+  if (/^INBOUNDS/.test(String(txt))) { if (typeof pushPbp === 'function') pushPbp([txt, sub].filter(Boolean).join(' — '), 0.55); return; }
   const el = $('callout'); if (!el) return;
   el.innerHTML = txt + (sub ? `<small>${sub}</small>` : '');
   el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
@@ -9624,7 +9707,7 @@ function buildTeams() {
     handRing.rotation.x = -Math.PI / 2; world.add(handRing);
   }
   // refresh team-colored props
-  drawCourt(); if (typeof updateCourtside === 'function') updateCourtside(); hoopParts.forEach((hp, h) => { const c = new THREE.Color(h === 0 ? TEAMS[1].primary : TEAMS[0].primary); hp.base.material.color.copy(c); hp.pole.material.color.copy(c); });
+  drawCourt(); if (typeof updateCourtside === 'function') updateCourtside(); hoopParts.forEach((hp, h) => { const c = new THREE.Color(h === 0 ? TEAMS[1].primary : TEAMS[0].primary); if (hp.trim) hp.trim.material.color.copy(c); });
   $('matchup').textContent = `${TEAMS[0].name.toUpperCase()} vs ${TEAMS[1].name.toUpperCase()}`;
 }
 let userRing = null, handRing = null;
@@ -10314,7 +10397,7 @@ function simulate(sec) {
   for (const ev of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'keydown', 'click'])
     document.addEventListener(ev, go, opts);
 })();
-window.__rr = { callLog, get touchStick() { return touchStick ? touchStick.slice() : [0, 0]; }, setStick, scored, togglePause, numbersAhead, lookQuality, teammateLook, handlerThink, keepHandsOutside, swingLocoArms, standArms, finalizeArms, clearArmThroughTorso, measureVisualArms, measureArmIntegrity, armRaiseAllowed, armCrossAllowed, rebWindow, contestWindow, freelanceTick, startFreelance, freelanceTarget, cycleFreelancePick, FREELANCE, assignMatchups, resetCamSprings, showShotCard, showFireBadge, updateScoreHUD, ballMesh, ballU, emitBallFire, flushParticles, fireLight, AU, snapCam: () => { for (let i = 0; i < 30; i++) updateCamera(0.2); }, prof, get composer() { return composer; }, scene, simulate, simulateUntil, freeze, events: [], game, players, ball, THREE, camera, renderer, fpsLog, get pr() { return pr; }, get pace() { return { half, vsyncP, dtEma, lite: LITE, frameMsAvg }; }, get quality() { return options.quality; }, startGame, act, step, user, HOOP, startShot, startDunk, doPass, releaseShot, startMove, startNutmeg, posePlayer, blendLocomotion, animatePlayer, igniteFire, extinguishFire, startDunkReplay, skipReplay, callout, pulseLights,  wantsShootKind, coverTier, contest, shotChance, shotWindows, pickFinish, bankSquare, hudFrame, autoBoxOut, callTravel, attemptSteal, jump, giveBall, periodLabel, shotClockOff, tickBreak, endPeriod, resetPositions, frameMsLog, fpsLog, setOpt: (k, v) => { options[k] = v; if (k === 'sound' && AU && AU.setEnabled) AU.setEnabled(!!v); applyQuality(); }, applyKits: (kits) => { options.kits = kits; RO.saveOptions(options); applyTeamsNow(); }, setMatchup: (ids, kits) => { options.matchup = ids.slice(); if (kits) options.kits = kits; applyTeamsNow(); }, openTeamSelect: () => RO.openTeamSelect(options, () => { applyTeamsNow(); }, () => {}), get TEAMS() { return TEAMS; } };
+window.__rr = { callLog, get touchStick() { return touchStick ? touchStick.slice() : [0, 0]; }, setStick, scored, togglePause, numbersAhead, lookQuality, teammateLook, handlerThink, keepHandsOutside, swingLocoArms, standArms, finalizeArms, clearArmThroughTorso, measureVisualArms, measureArmIntegrity, armRaiseAllowed, armCrossAllowed, rebWindow, contestWindow, freelanceTick, startFreelance, freelanceTarget, cycleFreelancePick, FREELANCE, assignMatchups, resetCamSprings, showShotCard, showFireBadge, updateScoreHUD, ballMesh, ballU, emitBallFire, flushParticles, fireLight, AU, snapCam: () => { for (let i = 0; i < 30; i++) updateCamera(0.2); }, prof, get composer() { return composer; }, scene, crowdU, simulate, simulateUntil, freeze, events: [], game, players, ball, THREE, camera, renderer, fpsLog, get pr() { return pr; }, get pace() { return { half, vsyncP, dtEma, lite: LITE, frameMsAvg }; }, get quality() { return options.quality; }, startGame, act, step, user, HOOP, startShot, startDunk, doPass, releaseShot, startMove, startNutmeg, posePlayer, blendLocomotion, animatePlayer, igniteFire, extinguishFire, startDunkReplay, skipReplay, callout, pulseLights,  wantsShootKind, coverTier, contest, shotChance, shotWindows, pickFinish, bankSquare, hudFrame, autoBoxOut, callTravel, attemptSteal, jump, giveBall, periodLabel, shotClockOff, tickBreak, endPeriod, resetPositions, frameMsLog, fpsLog, setOpt: (k, v) => { options[k] = v; if (k === 'sound' && AU && AU.setEnabled) AU.setEnabled(!!v); applyQuality(); }, applyKits: (kits) => { options.kits = kits; RO.saveOptions(options); applyTeamsNow(); }, setMatchup: (ids, kits) => { options.matchup = ids.slice(); if (kits) options.kits = kits; applyTeamsNow(); }, openTeamSelect: () => RO.openTeamSelect(options, () => { applyTeamsNow(); }, () => {}), get TEAMS() { return TEAMS; } };
 
 // v3y debug: per-frame clearance of the dunker's hands/fingers/forearms/ball to the rim torus, rim bracket, backboard and the
 // net (hand inside the cylinder below the rim plane). Negative = penetration. Returns the min clearance per group.

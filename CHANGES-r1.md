@@ -60,3 +60,19 @@ retargeted and cleaned in headless Blender (tools/bb, see its README), and check
 - Playtested headless CPU vs CPU (tools/bb/playtest.py): no console errors, every bb clip fires, no NaN bones, no feet
   through the floor, no arm-integrity violations.
 - Service worker cache bumped to `v4b-bb`.
+
+# Rim Riot v4c: arena and HUD toward a 2K look (from the Dec 12 phone recording)
+
+- **Crowd:** seated low-poly fans (head and hair, neck, shoulders, torso, arms, thighs; shins and shoes on High) on
+  stadium chairs, with per-fan skin, shirt, pants and hair colours. Was a capsule with a ball head standing on the
+  risers. On big plays fans stand and pump their arms (vertex shader). Upper rows sit darker. Phones: lighter fans and
+  thinner upper rows (scene 216k static triangles, was 119k).
+- **Courtside:** bench reserves, the scorer's table, courtside fans and photographers use the same body (they read as
+  figures standing on stools before), with taller padded chair backs.
+- **Far LED ribbon:** moved up onto the stands' front wall, so it reads over the courtside heads instead of being cut up.
+- **Stanchions:** dark beveled foam padding, one padded boom to the backboard, a thin team-colour trim. Was a team-colour
+  tower (white or yellow) with a stick arm.
+- **HUD:** INBOUNDS goes to the top ticker only (it showed in the ticker and as a big word over the court at once).
+  Touch buttons: dark glass with the action colour on the ring, slightly smaller, so the court shows through. The SWIPE
+  zone has no box.
+- **Stands:** dimmer, so the court is the lit stage.
